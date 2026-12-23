@@ -20,6 +20,11 @@ type ByteReader = {
   releaseLock(): void;
 };
 
+/** A process can end by itself with 0 while it is being stopped; its output is cut, so it still failed. */
+function timedOutResult(exitCode: number): Pick<ShellExecResult, "exitCode" | "timedOut"> {
+  return { exitCode: exitCode || 124, timedOut: true };
+}
+
 /**
  * Stops a process and what it started. On Windows `kill()` ends only that process, and `git` and
  * `az` there are launchers: the real work would go on after dev reported a timeout.
@@ -121,7 +126,7 @@ export async function runCommand(
           stdout: "",
           stderr: "",
           exitCode,
-          ...(deadlineFired ? { timedOut: true } : {}),
+          ...(deadlineFired ? timedOutResult(exitCode) : {}),
         };
       }
 
@@ -136,7 +141,7 @@ export async function runCommand(
         stdout: stdout.trim(),
         stderr: stderr.trim(),
         exitCode,
-        ...(deadlineFired ? { timedOut: true } : {}),
+        ...(deadlineFired ? timedOutResult(exitCode) : {}),
       };
     } finally {
       clearTimeout(timeout);

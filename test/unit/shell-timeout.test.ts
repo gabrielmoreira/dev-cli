@@ -17,6 +17,22 @@ it("terminates a real child process when its command deadline expires", async ()
   expect(result.exitCode).not.toBe(0);
 });
 
+it("a command that finishes while it is being stopped still reads as failed", async () => {
+  // Its output is already cut, so its own exit code 0 would pass off a partial answer as whole.
+  const results = await Promise.all(
+    [60, 90, 120, 150].map((ms) =>
+      runCommand(process.execPath, ["-e", `setTimeout(() => console.log("done"), ${ms})`], {
+        timeoutMs: 50,
+      }),
+    ),
+  );
+
+  for (const result of results) {
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
 it("does not mark a successful Windows command shim as timed out", async () => {
   if (process.platform !== "win32") return;
   const dir = await mkdtemp(join(tmpdir(), "dev-cli-command-shim-"));
