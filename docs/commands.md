@@ -103,6 +103,7 @@ An empty next step means the error message supplies the context; no generic reme
 | `STASH_RESTORE_FAILED`         | 1    | <recovery>                                                                                |
 | `TERN_COMMAND_FAILED`          | 4    | tern ls                                                                                   |
 | `TERN_INVALID_RESPONSE`        | 4    | tern --version                                                                            |
+| `TIMEOUT`                      | 4    | Retry; if it keeps hanging, run the command shown in details by hand to see why.          |
 | `UNKNOWN_COMMAND`              | 2    | <usage>                                                                                   |
 | `UNKNOWN_OPTION`               | 2    | <usage>                                                                                   |
 | `UNMANAGED_CHECKOUT`           | 3    | git -C "<path>" status                                                                    |

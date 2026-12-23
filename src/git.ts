@@ -13,7 +13,13 @@ export type { CanonicalParts } from "./paths.ts";
 import * as fs from "./fs.ts";
 import type { MountRevision } from "./manifest.ts";
 
-export type GitErrorCode = "AUTH_FAILED" | "NOT_FOUND" | "REF_NOT_FOUND" | "NETWORK" | "FAILED";
+export type GitErrorCode =
+  | "AUTH_FAILED"
+  | "NOT_FOUND"
+  | "REF_NOT_FOUND"
+  | "NETWORK"
+  | "TIMEOUT"
+  | "FAILED";
 
 export class GitError extends Error {
   readonly code: GitErrorCode;
@@ -37,6 +43,7 @@ export class GitError extends Error {
 }
 
 function classifyGitError(stderr: string): GitErrorCode {
+  if (stderr.startsWith(GIT_TIMEOUT_PREFIX)) return "TIMEOUT";
   if (
     /authentication failed|authorization failed|permission denied|access denied|could not read (?:username|password)|requested URL returned error: (?:401|403)/i.test(
       stderr,
@@ -74,15 +81,24 @@ export interface GitExecResult {
   exitCode: number;
 }
 
+/** A git command that talks to a remote (it names `source`) gets the longer deadline. */
+export const GIT_LOCAL_DEADLINE_MS = 2 * 60_000;
+export const GIT_REMOTE_DEADLINE_MS = 30 * 60_000;
+const GIT_TIMEOUT_PREFIX = "dev: git did not finish within";
+
 export async function runGit(
   args: string[],
   options: {
     cwd?: string;
     env?: Record<string, string | undefined>;
     source?: string | URL;
+    timeoutMs?: number;
   } = {},
 ): Promise<GitExecResult> {
+  const timeoutMs =
+    options.timeoutMs ?? (options.source ? GIT_REMOTE_DEADLINE_MS : GIT_LOCAL_DEADLINE_MS);
   const execute = async (): Promise<GitExecResult> => {
+    // Not detached: Ctrl+C must still reach git, or a cancelled fetch keeps running and holds its locks.
     const proc = Bun.spawn(["git", ...args], {
       cwd: options.cwd,
       env: {
@@ -97,11 +113,25 @@ export async function runGit(
       stdout: "pipe",
       stderr: "pipe",
     });
-
-    const stdout = await new Response(proc.stdout).text();
-    const stderr = await new Response(proc.stderr).text();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill();
+    }, timeoutMs);
+    const output = Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
     const exitCode = await proc.exited;
-
+    clearTimeout(timer);
+    if (timedOut) {
+      // A helper git started (git-remote-https) can keep the pipes open after git is gone.
+      const [stdout] = await Promise.race([output, Bun.sleep(1000).then(() => ["", ""])]);
+      const seconds = Math.round(timeoutMs / 1000);
+      const stderr = `${GIT_TIMEOUT_PREFIX} ${seconds} s: git ${args.map(redactCredentials).join(" ")}`;
+      return { stdout: stdout.trim(), stderr, exitCode: exitCode || 1 };
+    }
+    const [stdout, stderr] = await output;
     return { stdout: stdout.trim(), stderr: stderr.trim(), exitCode };
   };
 

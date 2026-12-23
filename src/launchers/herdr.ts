@@ -60,7 +60,7 @@ interface AgentSummary extends PaneSummary {
 }
 
 export const defaultDeps: HerdrDeps = {
-  run: async (args) => await shell.runCommand("herdr", args),
+  run: async (args) => await shell.runCommand("herdr", args, { timeoutMs: HERDR_DEADLINE_MS }),
   canonicalize: canonicalizePath,
   startServer: () => {
     const process = Bun.spawn(["herdr", "server"], {
@@ -180,7 +180,17 @@ async function runRequired(
   return parseResult(result.stdout, expectedType);
 }
 
+/** `agent start` waits for the agent; a HerdR call that takes longer than this is stuck. */
+export const HERDR_DEADLINE_MS = 60_000;
+
 function commandError(args: string[], result: shell.ShellExecResult): HerdrError {
+  if (result.timedOut) {
+    return new HerdrError(
+      "TIMEOUT",
+      `herdr ${args.join(" ")} did not answer within ${HERDR_DEADLINE_MS / 1000} s.`,
+      { tool: "herdr", command: ["herdr", ...args] },
+    );
+  }
   const reason = result.stderr || result.stdout || "unknown error";
   return new HerdrError("HERDR_COMMAND_FAILED", `HerdR command failed: ${reason}`, {
     command: ["herdr", ...args],

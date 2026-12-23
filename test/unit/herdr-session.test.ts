@@ -190,3 +190,15 @@ describe("herdr agent start on a busy pane", () => {
     expect(count()).toBe(1);
   });
 });
+
+it("names herdr when it stops answering", async () => {
+  const { deps } = fakeDeps({ sessions: "" });
+  const run = deps.run;
+  deps.run = async (args) =>
+    args[0] === "pane" ? { exitCode: 1, stdout: "", stderr: "", timedOut: true } : await run(args);
+
+  await expect(herdr.startWorkspace(input, deps)).rejects.toMatchObject({
+    code: "TIMEOUT",
+    details: { tool: "herdr", command: ["herdr", "pane", "list"] },
+  });
+});

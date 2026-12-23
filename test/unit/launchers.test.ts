@@ -137,3 +137,15 @@ describe("terminal launcher", () => {
     });
   });
 });
+
+it("names tern when it stops answering", async () => {
+  const launcher = ternLauncher({
+    canonicalize: async (path) => path,
+    run: async () => ({ exitCode: 1, stdout: "", stderr: "", timedOut: true }),
+  });
+
+  await expect(launcher.start(request)).rejects.toMatchObject({
+    code: "TIMEOUT",
+    details: { tool: "tern" },
+  });
+});

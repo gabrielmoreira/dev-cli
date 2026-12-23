@@ -7,10 +7,13 @@ export interface TernDeps {
   canonicalize(path: string): Promise<string>;
 }
 
+/** Tern answers from its daemon; a CLI call that takes longer is stuck. */
+export const TERN_DEADLINE_MS = 15_000;
+
 export function defaultTernDeps(env: Record<string, string | undefined>): TernDeps {
   const executable = env.TERN_EXE || "tern";
   return {
-    run: (args) => shell.runCommand(executable, args),
+    run: (args) => shell.runCommand(executable, args, { timeoutMs: TERN_DEADLINE_MS }),
     canonicalize: canonicalizePath,
   };
 }
@@ -30,6 +33,13 @@ async function runTern(args: string[], deps: TernDeps): Promise<unknown> {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new LauncherError("TERN_COMMAND_FAILED", `Could not run tern: ${reason}`);
+  }
+  if (result.timedOut) {
+    throw new LauncherError(
+      "TIMEOUT",
+      `tern ${args[0]} did not answer within ${TERN_DEADLINE_MS / 1000} s.`,
+      { tool: "tern", command: ["tern", ...args] },
+    );
   }
   if (result.exitCode !== 0) {
     throw new LauncherError(
