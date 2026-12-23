@@ -53,6 +53,7 @@ Retry marks failures the same command may get past by running again later; the J
 | `ERROR`                        | 1    |       |                                                                                           |
 | `FAILED`                       | 1    |       |                                                                                           |
 | `FILE_LOCKED`                  | 3    | yes   | Wait for the active writer of <path> to finish, then retry.                               |
+| `FILE_NOT_FOUND`               | 2    |       | dev ws files <workspace>                                                                  |
 | `HERDR_AMBIGUOUS_SESSION`      | 4    |       | Pass --session <name> explicitly.                                                         |
 | `HERDR_COMMAND_FAILED`         | 4    |       |                                                                                           |
 | `HERDR_INVALID_RESPONSE`       | 4    |       |                                                                                           |
@@ -85,8 +86,10 @@ Retry marks failures the same command may get past by running again later; the J
 | `MOUNT_PATH_EXISTS_ON_DISK`    | 3    |       | dev ws add <repository> --path <another-name>                                             |
 | `MOUNT_PATH_OVERLAP`           | 3    |       | Choose a mount path that does not overlap another repository's path.                      |
 | `NETWORK`                      | 4    | yes   | Check connectivity to the repository or provider, then retry.                             |
+| `NOT_A_DIRECTORY`              | 2    |       | dev ws files <workspace> <folder>                                                         |
 | `NOT_FOUND`                    | 1    |       | Check the repository URL or provider resource, then retry.                                |
 | `PATH_OUTSIDE_ROOT`            | 2    |       | Choose a path inside <root>.                                                              |
+| `PATH_OUTSIDE_WORKSPACE`       | 2    |       | dev ws files <workspace>                                                                  |
 | `PROVIDER_NOT_CONFIGURED`      | 2    |       | dev provider add <type>                                                                   |
 | `PROVIDER_NOT_FOUND`           | 2    |       | dev provider list                                                                         |
 | `PULL_REQUEST_UNAVAILABLE`     | 4    |       | dev pr list                                                                               |
@@ -427,6 +430,8 @@ Manage task-oriented multi-repo workspaces
 | `dev ws pick`      | Interactive picker for workspace mounts                                               |
 | `dev ws start`     | Start or focus OMP for a dev workspace                                                |
 | `dev ws touch`     | Mark a workspace as just used, for tools that open it themselves                      |
+| `dev ws files`     | List one folder of a workspace, a page at a time, for tools that browse it            |
+| `dev ws show`      | Print a workspace's notes from ws.md, without its frontmatter                         |
 
 ## `dev ws init`
 
@@ -683,6 +688,33 @@ Start or focus OMP for a dev workspace
 Mark a workspace as just used, for tools that open it themselves
 
 **Usage:** `dev ws touch [workspace] [--root <value>] [--json]`
+
+| Argument         | Type       | Description                      |
+| ---------------- | ---------- | -------------------------------- |
+| `workspace`      | positional | Workspace name                   |
+| `--root <value>` | string     | Explicit dev root directory      |
+| `--json`         | boolean    | Output in structured JSON format |
+
+## `dev ws files`
+
+List one folder of a workspace, a page at a time, for tools that browse it
+
+**Usage:** `dev ws files [workspace] [path] [--offset <value>] [--limit <value>] [--root <value>] [--json]`
+
+| Argument           | Type       | Description                                                                              |
+| ------------------ | ---------- | ---------------------------------------------------------------------------------------- |
+| `workspace`        | positional | Workspace name                                                                           |
+| `path`             | positional | Folder inside the workspace, relative to it or absolute; the workspace folder by default |
+| `--offset <value>` | string     | First entry to list (0-based)                                                            |
+| `--limit <value>`  | string     | Entries per page, 1 to 500                                                               |
+| `--root <value>`   | string     | Explicit dev root directory                                                              |
+| `--json`           | boolean    | Output in structured JSON format                                                         |
+
+## `dev ws show`
+
+Print a workspace's notes from ws.md, without its frontmatter
+
+**Usage:** `dev ws show [workspace] [--root <value>] [--json]`
 
 | Argument         | Type       | Description                      |
 | ---------------- | ---------- | -------------------------------- |

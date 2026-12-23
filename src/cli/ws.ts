@@ -42,6 +42,7 @@ import { getGlobalConfigPath, loadGlobalConfig } from "../global.ts";
 import { createLauncher, describeTarget } from "../launchers/index.ts";
 import { selectLauncher } from "../launchers/select.ts";
 import { LauncherError } from "../launchers/types.ts";
+import { listFiles, readNotes } from "../workspaceFiles.ts";
 function reportWorkspaceError(error: unknown, config: RuntimeConfig, json?: boolean): number {
   if (error instanceof ws.WorkspaceError && error.details) {
     if (
@@ -2458,19 +2459,113 @@ export const wsTouchCommand = defineCommand({
     });
 
     try {
-      const path = ws.deriveWorkspacePath(config.root, workspace.value, config.workspacePrefix);
-      if (!fs.exists(join(path, "ws.md"))) {
-        throw new ws.WorkspaceError(
-          "WORKSPACE_NOT_FOUND",
-          `Workspace '${workspace.value}' does not exist.`,
-          { kind: "workspace", value: workspace.value, candidates: [], usage: "dev ls" },
-        );
-      }
+      existingWorkspacePath(config, workspace.value);
       await ws.recordUse({ root: config.root, workspaceName: workspace.value });
       ui.result({
         data: { workspace: workspace.value },
         json: args.json,
         text: () => `Marked '${workspace.value}' as just used.`,
+      });
+      return 0;
+    } catch (error) {
+      return reportWorkspaceError(error, config, args.json);
+    }
+  },
+});
+
+/** The folder of a workspace that has a ws.md; for commands that only read or stamp it. */
+function existingWorkspacePath(config: RuntimeConfig, name: string): string {
+  const path = ws.deriveWorkspacePath(config.root, name, config.workspacePrefix);
+  if (!fs.exists(join(path, "ws.md")))
+    throw new ws.WorkspaceError("WORKSPACE_NOT_FOUND", `Workspace '${name}' does not exist.`, {
+      kind: "workspace",
+      value: name,
+      candidates: [],
+      usage: "dev ls",
+    });
+  return path;
+}
+
+export const wsFilesCommand = defineCommand({
+  meta: {
+    name: "files",
+    description: "List one folder of a workspace, a page at a time, for tools that browse it",
+  },
+  args: {
+    workspace: { type: "positional", description: "Workspace name", required: false },
+    path: {
+      type: "positional",
+      description:
+        "Folder inside the workspace, relative to it or absolute; the workspace folder by default",
+      required: false,
+    },
+    offset: { type: "string", description: "First entry to list (0-based)", default: "0" },
+    limit: { type: "string", description: "Entries per page, 1 to 500", default: "100" },
+    root: { type: "string", description: "Explicit dev root directory" },
+    json: { type: "boolean", description: "Output in structured JSON format" },
+  },
+  async run({ args }) {
+    const config = getActiveConfig(args.root);
+    const workspace = await resolveWorkspaceInput({
+      value: args.workspace,
+      root: config.root,
+      workspacePrefix: config.workspacePrefix,
+      command: "ws files",
+      usage: "dev ws files [workspace] [path]",
+    });
+
+    try {
+      const page = await listFiles(existingWorkspacePath(config, workspace.value), args.path, {
+        offset: Number(args.offset) || 0,
+        limit: Number(args.limit) || undefined,
+      });
+      ui.result({
+        data: { workspace: workspace.value, ...page },
+        json: args.json,
+        text: () =>
+          [
+            ...page.entries.map((entry) => `${entry.name}${entry.directory ? "/" : ""}`),
+            ...(page.offset + page.entries.length < page.total
+              ? [
+                  `… ${page.total - page.offset - page.entries.length} more; --offset ${page.offset + page.limit}`,
+                ]
+              : []),
+          ].join("\n"),
+      });
+      return 0;
+    } catch (error) {
+      return reportWorkspaceError(error, config, args.json);
+    }
+  },
+});
+
+export const wsShowCommand = defineCommand({
+  meta: {
+    name: "show",
+    description: "Print a workspace's notes from ws.md, without its frontmatter",
+  },
+  args: {
+    workspace: { type: "positional", description: "Workspace name", required: false },
+    root: { type: "string", description: "Explicit dev root directory" },
+    json: { type: "boolean", description: "Output in structured JSON format" },
+  },
+  async run({ args }) {
+    const config = getActiveConfig(args.root);
+    const workspace = await resolveWorkspaceInput({
+      value: args.workspace,
+      root: config.root,
+      workspacePrefix: config.workspacePrefix,
+      command: "ws show",
+      usage: "dev ws show [workspace]",
+    });
+
+    try {
+      const path = existingWorkspacePath(config, workspace.value);
+      const notes = await readNotes(path);
+      ui.result({
+        data: { workspace: workspace.value, path, ...notes },
+        json: args.json,
+        text: () => notes.body.trimEnd(),
       });
       return 0;
     } catch (error) {
@@ -2507,6 +2602,8 @@ export const wsCommand = defineCommand({
     pick: wsPickCommand,
     start: wsStartCommand,
     touch: wsTouchCommand,
+    files: wsFilesCommand,
+    show: wsShowCommand,
   },
   async run({ args, rawArgs }) {
     if (await hasExplicitSubcommand(wsCommand, rawArgs)) return;

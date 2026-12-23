@@ -14,6 +14,8 @@ export const FEATURES = [
   "mirror-ls-no-state",
   "retryable-errors",
   "snapshot",
+  "ws-files",
+  "ws-show",
   "ws-start-print",
   "ws-status-all",
   "ws-touch",
