@@ -2,6 +2,7 @@ import { defineCommand } from "citty";
 import { basename, resolve } from "node:path";
 import * as fs from "../fs.ts";
 import {
+  describeRoots,
   getGlobalConfigPath,
   loadGlobalConfig,
   registerGlobalRoot,
@@ -485,20 +486,7 @@ export const rootsCommand = defineCommand({
     const ambient = getAmbient();
     const globalPath = getGlobalConfigPath(ambient.env.HOME || ambient.env.USERPROFILE);
     const globalConfig = await loadGlobalConfig(globalPath);
-    const current = getActiveConfig();
-
-    const currentNormalized = resolve(current.root).replace(/\\/g, "/").toLowerCase();
-    const list = Object.entries(globalConfig.roots).map(([alias, entry]) => {
-      const entryNormalized = resolve(entry.path).replace(/\\/g, "/").toLowerCase();
-      const isDefault = alias === globalConfig.default_root;
-      const isActive = entryNormalized === currentNormalized;
-      return {
-        alias,
-        path: entry.path,
-        isDefault,
-        isActive,
-      };
-    });
+    const list = describeRoots(globalConfig, getActiveConfig().root);
 
     ui.result({
       data: list,

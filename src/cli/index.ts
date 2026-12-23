@@ -26,6 +26,7 @@ import { providerCommand } from "./provider.ts";
 import { type AmbientContext, detectAgentContext, getAmbient, setAmbient } from "./context.ts";
 import { AGENT_RESOURCES, HELP_NEXT_STEPS, renderAgentResources } from "../agentGuide.ts";
 import { skillCommand } from "./skill.ts";
+import { snapshotCommand } from "./snapshot.ts";
 import { detectWorkspaceFromCwd, WorkspaceError } from "../ws.ts";
 import { ui } from "../ui.ts";
 import {
@@ -58,6 +59,7 @@ export const COMMAND_GROUPS: readonly { title: string; commands: readonly string
       "doctor",
       "hardware",
       "skill",
+      "snapshot",
     ],
   },
 ];
@@ -463,6 +465,7 @@ export const mainCommand = defineCommand({
     qmd: qmdCommand,
     workset: worksetCommand,
     skill: skillCommand,
+    snapshot: snapshotCommand,
   },
 });
 

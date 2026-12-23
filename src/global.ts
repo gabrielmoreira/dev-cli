@@ -93,6 +93,25 @@ export async function saveGlobalConfig(config: GlobalConfig, configPath?: string
   await fs.writeTextAtomic(targetPath, content);
 }
 
+export interface GlobalRootSummary {
+  alias: string;
+  path: string;
+  isDefault: boolean;
+  isActive: boolean;
+}
+
+/** The registered roots as `dev roots` shows them, marking the active one. */
+export function describeRoots(config: GlobalConfig, activeRoot: string): GlobalRootSummary[] {
+  const normalize = (path: string) => resolve(path).replace(/\\/g, "/").toLowerCase();
+  const active = normalize(activeRoot);
+  return Object.entries(config.roots).map(([alias, entry]) => ({
+    alias,
+    path: entry.path,
+    isDefault: alias === config.default_root,
+    isActive: normalize(entry.path) === active,
+  }));
+}
+
 export function registerGlobalRoot(
   config: GlobalConfig,
   input: { alias: string; path: string; makeDefault?: boolean; force?: boolean },

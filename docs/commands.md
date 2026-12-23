@@ -157,6 +157,7 @@ Developer CLI & Workspace Engine
 | `dev qmd`        | Index labeled repositories with QMD and search them                                                                    |
 | `dev workset`    | Manage reusable repository worksets                                                                                    |
 | `dev skill`      | Print the instructions for an agent operating a dev root                                                               |
+| `dev snapshot`   | Read roots, workspaces, mirrors and status at once, for tools                                                          |
 
 ## `dev init`
 
@@ -1372,3 +1373,15 @@ Print the instructions for an agent operating a dev root
 | Argument | Type    | Description                      |
 | -------- | ------- | -------------------------------- |
 | `--json` | boolean | Output in structured JSON format |
+
+## `dev snapshot`
+
+Read roots, workspaces, mirrors and status at once, for tools
+
+**Usage:** `dev snapshot [--sections <value>] [--root <value>] [--json]`
+
+| Argument             | Type    | Description                                                                         |
+| -------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `--sections <value>` | string  | Comma-separated sections to read: roots, workspaces, mirrors, status (default: all) |
+| `--root <value>`     | string  | Explicit dev root directory                                                         |
+| `--json`             | boolean | Output in structured JSON format                                                    |
