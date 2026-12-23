@@ -1,0 +1,206 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`dev current --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "configPath": "string",
+  "root": "string",
+  "source": "string",
+}
+`;
+
+exports[`dev ls --json prints one JSON document in the shape the plugin reads 1`] = `
+[
+  {
+    "createdAt": "string",
+    "description": "string",
+    "mountCount": "number",
+    "name": "string",
+    "path": "string",
+  },
+]
+`;
+
+exports[`dev label list --json prints one JSON document in the shape the plugin reads 1`] = `
+[
+  {
+    "label": "string",
+    "mirror": "boolean",
+    "sources": [
+      {
+        "branch": "string",
+        "labels": {
+          "team": {},
+        },
+        "url": "string",
+      },
+    ],
+  },
+]
+`;
+
+exports[`dev mirror ls --json prints one JSON document in the shape the plugin reads 1`] = `
+[
+  {
+    "ahead": "number",
+    "behind": "number",
+    "branch": "string",
+    "commitSha": "string",
+    "isClean": "boolean",
+    "name": "string",
+    "path": "string",
+    "sourceUrl": "string",
+  },
+]
+`;
+
+exports[`dev workset list --json prints one JSON document in the shape the plugin reads 1`] = `
+[
+  {
+    "memberCount": "number",
+    "name": "string",
+  },
+]
+`;
+
+exports[`dev sync inventory --offline --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "action": "string",
+  "mode": "string",
+  "repositories": [],
+  "total": "number",
+}
+`;
+
+exports[`dev ws status alpha --offline --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "healWarnings": [],
+  "isClean": "boolean",
+  "manifestPath": "string",
+  "mounts": [
+    {
+      "desired": {
+        "readonly": "boolean",
+        "revision": {
+          "branch": "string",
+          "mode": "string",
+        },
+      },
+      "messages": [],
+      "observed": {
+        "aheadCount": "number",
+        "behindCount": "number",
+        "currentRevision": {
+          "branch": "string",
+          "commitSha": "string",
+        },
+        "exists": "boolean",
+        "isDirty": "boolean",
+        "isGitWorktree": "boolean",
+        "modifiedFiles": "number",
+        "path": "string",
+        "untrackedFiles": "number",
+      },
+      "path": "string",
+      "source": "string",
+      "state": "string",
+    },
+  ],
+  "workspaceName": "string",
+  "workspacePath": "string",
+}
+`;
+
+exports[`dev capabilities --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "devVersion": "string",
+  "features": [
+    "string",
+  ],
+  "launchers": [
+    "string",
+  ],
+  "schemaVersion": "number",
+  "snapshot": {
+    "schemaVersion": "number",
+  },
+}
+`;
+
+exports[`dev snapshot --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "devVersion": "string",
+  "errors": [],
+  "mirrors": [
+    {
+      "ahead": "number",
+      "behind": "number",
+      "branch": "string",
+      "commitSha": "string",
+      "isClean": "boolean",
+      "name": "string",
+      "path": "string",
+      "sourceUrl": "string",
+    },
+  ],
+  "root": {
+    "path": "string",
+    "source": "string",
+  },
+  "roots": [
+    {
+      "alias": "string",
+      "isActive": "boolean",
+      "isDefault": "boolean",
+      "path": "string",
+    },
+  ],
+  "schemaVersion": "number",
+  "status": {
+    "alpha": {
+      "healWarnings": [],
+      "isClean": "boolean",
+      "manifestPath": "string",
+      "mounts": [
+        {
+          "desired": {
+            "readonly": "boolean",
+            "revision": {
+              "branch": "string",
+              "mode": "string",
+            },
+          },
+          "messages": [],
+          "observed": {
+            "aheadCount": "number",
+            "behindCount": "number",
+            "currentRevision": {
+              "branch": "string",
+              "commitSha": "string",
+            },
+            "exists": "boolean",
+            "isDirty": "boolean",
+            "isGitWorktree": "boolean",
+            "modifiedFiles": "number",
+            "path": "string",
+            "untrackedFiles": "number",
+          },
+          "path": "string",
+          "source": "string",
+          "state": "string",
+        },
+      ],
+      "workspaceName": "string",
+      "workspacePath": "string",
+    },
+  },
+  "workspaces": [
+    {
+      "createdAt": "string",
+      "description": "string",
+      "mountCount": "number",
+      "name": "string",
+      "path": "string",
+    },
+  ],
+}
+`;
