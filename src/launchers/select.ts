@@ -5,7 +5,7 @@ export interface LauncherSelection {
   flag?: string;
   env: Record<string, string | undefined>;
   /** `launcher` in `~/.dev.toml` */
-  configured?: LauncherId;
+  configured?: string;
   interactive: boolean;
 }
 
@@ -21,7 +21,7 @@ function parseLauncher(value: string, source: string): LauncherId {
 export function selectLauncher(input: LauncherSelection): LauncherId {
   if (input.flag !== undefined) return parseLauncher(input.flag, "--in");
   if (input.env.DEV_LAUNCHER) return parseLauncher(input.env.DEV_LAUNCHER, "DEV_LAUNCHER");
-  if (input.configured) return input.configured;
+  if (input.configured) return parseLauncher(input.configured, "launcher in ~/.dev.toml");
   if (input.env.HERDR_ENV === "1") return "herdr";
   if (input.env.TERN_PANE) return "tern";
   if (input.interactive) return "terminal";

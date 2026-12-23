@@ -2,7 +2,6 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import * as fs from "./fs.ts";
-import { LAUNCHER_IDS, type LauncherId } from "./launchers/types.ts";
 
 export interface GlobalRootEntry {
   path: string;
@@ -10,14 +9,14 @@ export interface GlobalRootEntry {
 
 export interface GlobalConfig {
   default_root?: string;
-  /** Where `dev ws start` runs the agent; a machine preference. */
-  launcher?: LauncherId;
+  /** Where `dev ws start` runs the agent; `selectLauncher` checks it, so a typo stops only that. */
+  launcher?: string;
   roots: Record<string, GlobalRootEntry>;
 }
 
 const globalConfigSchema = z.object({
   default_root: z.string().optional(),
-  launcher: z.enum(LAUNCHER_IDS).optional(),
+  launcher: z.string().optional(),
   roots: z.record(z.string(), z.object({ path: z.string() })).default({}),
 });
 

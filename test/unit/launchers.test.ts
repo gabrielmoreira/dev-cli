@@ -31,6 +31,19 @@ describe("selectLauncher", () => {
     );
   });
 
+  it("names the setting when its launcher is unknown, without breaking the registry", () => {
+    const { launcher } = parseGlobalToml('launcher = "wezterm"\n');
+    expect(() => selectLauncher({ configured: launcher, env: {}, interactive: true })).toThrow(
+      expect.objectContaining({
+        code: "LAUNCHER_INVALID",
+        message: expect.stringContaining("~/.dev.toml"),
+      }),
+    );
+    expect(selectLauncher({ flag: "tern", configured: launcher, env: {}, interactive: true })).toBe(
+      "tern",
+    );
+  });
+
   it("rejects an unknown name instead of falling through", () => {
     expect(() => selectLauncher({ env: { DEV_LAUNCHER: "tmux" }, interactive: true })).toThrow(
       expect.objectContaining({ code: "LAUNCHER_INVALID" }),
