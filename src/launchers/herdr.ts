@@ -1,6 +1,6 @@
-import { realpath } from "node:fs/promises";
-import { resolve } from "node:path";
-import * as shell from "./shell.ts";
+import * as shell from "../shell.ts";
+import { canonicalizePath, isSamePath, normalizePath } from "./path.ts";
+import type { Launcher } from "./types.ts";
 
 export class HerdrError extends Error {
   readonly code: string;
@@ -61,18 +61,14 @@ interface AgentSummary extends PaneSummary {
 
 export const defaultDeps: HerdrDeps = {
   run: async (args) => await shell.runCommand("herdr", args),
-  canonicalize: async (path) => {
-    try {
-      return await realpath(path);
-    } catch {
-      return resolve(path);
-    }
-  },
+  canonicalize: canonicalizePath,
   startServer: () => {
     const process = Bun.spawn(["herdr", "server"], {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
+      // Without this Windows ends the server together with dev.
+      detached: true,
     });
     process.unref();
   },
@@ -287,20 +283,6 @@ async function ensureServer(input: StartHerdrWorkspaceInput, deps: HerdrDeps): P
   );
 }
 
-function normalizePath(path: string): string {
-  const normalized = path.replace(/\\/g, "/").replace(/\/$/, "");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-async function isSamePath(
-  candidate: string | undefined,
-  expected: string,
-  deps: HerdrDeps,
-): Promise<boolean> {
-  if (!candidate) return false;
-  return normalizePath(await deps.canonicalize(candidate)) === normalizePath(expected);
-}
-
 function isReadyOmp(agent: AgentSummary): boolean {
   return agent.interactiveReady && (agent.agent === "omp" || agent.displayAgent === "omp");
 }
@@ -325,6 +307,17 @@ function uniqueAgentName(workspace: string, agents: AgentSummary[]): string {
   }
 }
 
+const BUSY_DELAY_MS = 250;
+const BUSY_ATTEMPTS = 20;
+
+function isPaneBusy(result: shell.ShellExecResult): boolean {
+  return `${result.stdout}\n${result.stderr}`.includes('"agent_pane_busy"');
+}
+
+async function hasReadyOmp(paneId: string, deps: HerdrDeps): Promise<boolean> {
+  return (await listAgents(deps)).some((agent) => agent.paneId === paneId && isReadyOmp(agent));
+}
+
 export async function startWorkspace(
   input: StartHerdrWorkspaceInput,
   rawDeps: HerdrDeps = defaultDeps,
@@ -338,7 +331,7 @@ export async function startWorkspace(
   const agents = await listAgents(deps);
 
   for (const agent of agents) {
-    if (isReadyOmp(agent) && (await isSamePath(agent.cwd, targetPath, deps))) {
+    if (isReadyOmp(agent) && (await isSamePath(agent.cwd, targetPath, deps.canonicalize))) {
       await runRequired(
         ["workspace", "focus", agent.workspaceId],
         ["workspace_info", "workspace_focused"],
@@ -358,7 +351,7 @@ export async function startWorkspace(
 
   let pane = undefined as PaneSummary | undefined;
   for (const candidate of panes) {
-    if (!candidate.agent && (await isSamePath(candidate.cwd, targetPath, deps))) {
+    if (!candidate.agent && (await isSamePath(candidate.cwd, targetPath, deps.canonicalize))) {
       pane = candidate;
       break;
     }
@@ -381,21 +374,28 @@ export async function startWorkspace(
 
   const agentName = uniqueAgentName(input.workspace, agents);
   const startArgs = ["agent", "start", agentName, "--kind", "omp", "--pane", pane.paneId];
-  const started = await deps.run(startArgs);
-  if (started.exitCode === 0) {
+  let started = await deps.run(startArgs);
+  let recovered = false;
+  // A pane that was just created can refuse an agent for a moment.
+  for (
+    let attempt = 0;
+    attempt < BUSY_ATTEMPTS && started.exitCode !== 0 && isPaneBusy(started);
+    attempt += 1
+  ) {
+    await deps.wait(BUSY_DELAY_MS);
+    recovered = await hasReadyOmp(pane.paneId, deps);
+    if (recovered) break;
+    started = await deps.run(startArgs);
+  }
+  if (!recovered && started.exitCode === 0) {
     parseResult(started.stdout, "agent_started");
-  } else {
-    const recovered = (await listAgents(deps)).find(
-      (agent) => agent.paneId === pane.paneId && isReadyOmp(agent),
+  } else if (!recovered && !(await hasReadyOmp(pane.paneId, deps))) {
+    const failure = commandError(startArgs, started);
+    throw new HerdrError(
+      failure.code,
+      `${failure.message} HerdR workspace ${pane.workspaceId} and pane ${pane.paneId} were preserved; inspect that pane before retrying.`,
+      failure.details,
     );
-    if (!recovered) {
-      const failure = commandError(startArgs, started);
-      throw new HerdrError(
-        failure.code,
-        `${failure.message} HerdR workspace ${pane.workspaceId} and pane ${pane.paneId} were preserved; inspect that pane before retrying.`,
-        failure.details,
-      );
-    }
   }
 
   await runRequired(
@@ -411,5 +411,42 @@ export async function startWorkspace(
     paneId: pane.paneId,
     agentName,
     reused: false,
+  };
+}
+
+export function herdrLauncher(
+  options: { insideHerdr: boolean; interactive: boolean },
+  deps: HerdrDeps = defaultDeps,
+): Launcher {
+  return {
+    id: "herdr",
+    async start(request) {
+      const started = await startWorkspace(
+        {
+          workspace: request.workspace,
+          path: request.path,
+          insideHerdr: options.insideHerdr,
+          session: request.session,
+        },
+        deps,
+      );
+      const { session } = started;
+      return {
+        result: {
+          workspace: started.workspace,
+          path: started.path,
+          launcher: "herdr",
+          reused: started.reused,
+          target: {
+            herdrWorkspaceId: started.herdrWorkspaceId,
+            paneId: started.paneId,
+            agentName: started.agentName,
+            ...(session ? { session } : {}),
+          },
+        },
+        // Outside HerdR, hand this terminal to its client; dev returns when it closes.
+        attach: options.interactive && !options.insideHerdr ? () => openClient(session) : undefined,
+      };
+    },
   };
 }

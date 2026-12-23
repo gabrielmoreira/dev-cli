@@ -29,87 +29,94 @@ Complete command, argument, option, and subcommand reference generated from the 
 | 1    | failed for a reason not listed below                                                                                                                     |
 | 2    | wrong usage, or input is required and the session cannot prompt                                                                                          |
 | 3    | refused because acting would discard or overwrite something: uncommitted work, local commits, an existing mount, workspace or workset, an untrusted hook |
-| 4    | something outside dev failed: credentials, a provider API, HerdR, or a hook                                                                              |
+| 4    | something outside dev failed: credentials, a provider API, a launcher, or a hook                                                                         |
 | 130  | cancelled by the user                                                                                                                                    |
 
 ## Error codes
 
 An empty next step means the error message supplies the context; no generic remedy is added.
 
-| Code                         | Exit | Next step                                                                                 |
-| ---------------------------- | ---- | ----------------------------------------------------------------------------------------- |
-| `API_ERROR`                  | 4    |                                                                                           |
-| `AUTH_FAILED`                | 4    | gh auth login # or: az login                                                              |
-| `BRANCH_ALREADY_MOUNTED`     | 3    | dev ws status                                                                             |
-| `CANCELLED`                  | 130  |                                                                                           |
-| `CANNOT_DETERMINE_COMMIT`    | 1    | dev ws status                                                                             |
-| `CONFLICTING_OPTIONS`        | 2    | Remove conflicting options, or make explicit selectors agree.                             |
-| `CREDENTIAL_NOT_AVAILABLE`   | 4    | gh auth login # or: az login                                                              |
-| `DEFAULT_BRANCH`             | 2    | dev mirror ls                                                                             |
-| `DEFAULT_BRANCH_UNKNOWN`     | 2    | Pass --branch <branch> explicitly.                                                        |
-| `DIRTY_WORKTREE`             | 3    | dev ws status                                                                             |
-| `ERROR`                      | 1    |                                                                                           |
-| `FAILED`                     | 1    |                                                                                           |
-| `FILE_LOCKED`                | 3    | Wait for the active writer of <path> to finish, then retry.                               |
-| `HERDR_AMBIGUOUS_SESSION`    | 4    | Pass --session <name> explicitly.                                                         |
-| `HERDR_COMMAND_FAILED`       | 4    |                                                                                           |
-| `HERDR_INVALID_RESPONSE`     | 4    |                                                                                           |
-| `HERDR_SERVER_START_TIMEOUT` | 4    | herdr server status                                                                       |
-| `HERDR_SESSION_NOT_RUNNING`  | 4    | herdr session list                                                                        |
-| `HOOK_FAILED`                | 4    |                                                                                           |
-| `INTERACTION_REQUIRED`       | 2    | <usage>                                                                                   |
-| `INVALID_ARGUMENT`           | 2    | <usage>                                                                                   |
-| `INVALID_CONFIG`             | 2    | Edit <path> to fix the configuration syntax or values, then retry.                        |
-| `INVALID_GLOBAL_TOML`        | 2    | Edit <path> to fix the TOML syntax or root entries, then retry.                           |
-| `INVALID_LABEL_FIELD`        | 2    | Pass fields as key=value pairs, using names and types declared for the label in dev.yaml. |
-| `INVALID_MANIFEST`           | 2    | Edit <filePath> to fix the workspace manifest, then retry.                                |
-| `INVALID_MOUNT_PATH`         | 2    | Choose a relative mount path without '..' or an absolute path prefix.                     |
-| `INVALID_MOUNT_PLAN`         | 2    | Pass --mounts-json as a JSON array of {source, branch?, path?, reason?, setup?} objects.  |
-| `INVALID_SOURCE`             | 2    | Pass a repository URL or local path.                                                      |
-| `INVALID_UPDATE_PLAN`        | 1    |                                                                                           |
-| `INVALID_WORKSPACE_NAME`     | 2    | Pass a non-empty workspace name without path separators.                                  |
-| `LABEL_NOT_FOUND`            | 1    | dev label list                                                                            |
-| `LABEL_VALIDATION`           | 2    | Check the label fields and repository assignments in dev.yaml, then retry.                |
-| `MANIFEST_NOT_FOUND`         | 1    | dev ls                                                                                    |
-| `MIRROR_ADMIN_MISSING`       | 1    | dev mirror ls                                                                             |
-| `MIRROR_PATH_COLLISION`      | 3    | git -C "<path>" status                                                                    |
-| `MOUNT_ALREADY_DECLARED`     | 3    | dev ws status                                                                             |
-| `MOUNT_ALREADY_EXISTS`       | 3    | dev ws status                                                                             |
-| `MOUNT_NOT_FOUND`            | 1    | dev ws status                                                                             |
-| `MOUNT_PATH_EXISTS_ON_DISK`  | 3    | dev ws add <repository> --path <another-name>                                             |
-| `MOUNT_PATH_OVERLAP`         | 3    | Choose a mount path that does not overlap another repository's path.                      |
-| `NETWORK`                    | 4    | Check connectivity to the repository or provider, then retry.                             |
-| `NOT_FOUND`                  | 1    | Check the repository URL or provider resource, then retry.                                |
-| `PATH_OUTSIDE_ROOT`          | 2    | Choose a path inside <root>.                                                              |
-| `PROVIDER_NOT_CONFIGURED`    | 2    | dev provider add <type>                                                                   |
-| `PROVIDER_NOT_FOUND`         | 2    | dev provider list                                                                         |
-| `PULL_REQUEST_UNAVAILABLE`   | 4    | dev pr list                                                                               |
-| `QMD_FAILED`                 | 4    | dev qmd sync --help                                                                       |
-| `RATE_LIMITED`               | 4    | Wait for the provider rate limit to reset, then retry.                                    |
-| `REBASE_ABORT_FAILED`        | 1    | git -C "<worktreePath>" status                                                            |
-| `REF_NOT_FOUND`              | 2    | git ls-remote --heads --tags "<repository>"                                               |
-| `REMOVE_FAILED`              | 1    | git -C "<path>" status                                                                    |
-| `ROOT_ALIAS_EXISTS`          | 3    | dev roots                                                                                 |
-| `ROOT_NOT_FOUND`             | 2    | dev roots                                                                                 |
-| `SETUP_BLOCKED`              | 3    | dev ws setup <workspaceName> --consent # allow the setup commands dev does not trust      |
-| `SETUP_FAILED`               | 4    | Fix the command that failed, then rerun: dev ws setup <workspaceName>                     |
-| `SOURCE_AMBIGUOUS`           | 2    | <usage>                                                                                   |
-| `SOURCE_NOT_FOUND`           | 2    | <usage>                                                                                   |
-| `STASH_RESTORE_FAILED`       | 1    | <recovery>                                                                                |
-| `UNKNOWN_COMMAND`            | 2    | <usage>                                                                                   |
-| `UNKNOWN_OPTION`             | 2    | <usage>                                                                                   |
-| `UNMANAGED_CHECKOUT`         | 3    | git -C "<path>" status                                                                    |
-| `UNSAFE_REMOVE`              | 3    | git -C <path> status                                                                      |
-| `UNTRUSTED_HOOK_BLOCKED`     | 3    | rerun with --consent to allow hooks from <repository>                                     |
-| `WORKSET_CONFIG_UNWRITABLE`  | 2    | Use a dev root with dev.yaml: dev init <path>.                                            |
-| `WORKSET_EXISTS`             | 3    | dev workset list                                                                          |
-| `WORKSET_LAST_MEMBER`        | 3    | dev workset show <workset>                                                                |
-| `WORKSET_MEMBER_EXISTS`      | 3    | dev workset list                                                                          |
-| `WORKSET_MEMBER_NOT_FOUND`   | 1    | dev workset list                                                                          |
-| `WORKSET_NOT_FOUND`          | 1    | dev workset list                                                                          |
-| `WORKSPACE_ALREADY_EXISTS`   | 3    | dev go <name>                                                                             |
-| `WORKSPACE_NOT_FOUND`        | 1    | dev ls                                                                                    |
-| `WORKTREE_NOT_FOUND`         | 1    | dev ws update                                                                             |
+| Code                           | Exit | Next step                                                                                 |
+| ------------------------------ | ---- | ----------------------------------------------------------------------------------------- |
+| `AGENT_NOT_FOUND`              | 4    | mise use -g github:can1357/oh-my-pi                                                       |
+| `API_ERROR`                    | 4    |                                                                                           |
+| `AUTH_FAILED`                  | 4    | gh auth login # or: az login                                                              |
+| `BRANCH_ALREADY_MOUNTED`       | 3    | dev ws status                                                                             |
+| `CANCELLED`                    | 130  |                                                                                           |
+| `CANNOT_DETERMINE_COMMIT`      | 1    | dev ws status                                                                             |
+| `CONFLICTING_OPTIONS`          | 2    | Remove conflicting options, or make explicit selectors agree.                             |
+| `CREDENTIAL_NOT_AVAILABLE`     | 4    | gh auth login # or: az login                                                              |
+| `DEFAULT_BRANCH`               | 2    | dev mirror ls                                                                             |
+| `DEFAULT_BRANCH_UNKNOWN`       | 2    | Pass --branch <branch> explicitly.                                                        |
+| `DIRTY_WORKTREE`               | 3    | dev ws status                                                                             |
+| `ERROR`                        | 1    |                                                                                           |
+| `FAILED`                       | 1    |                                                                                           |
+| `FILE_LOCKED`                  | 3    | Wait for the active writer of <path> to finish, then retry.                               |
+| `HERDR_AMBIGUOUS_SESSION`      | 4    | Pass --session <name> explicitly.                                                         |
+| `HERDR_COMMAND_FAILED`         | 4    |                                                                                           |
+| `HERDR_INVALID_RESPONSE`       | 4    |                                                                                           |
+| `HERDR_SERVER_START_TIMEOUT`   | 4    | herdr server status                                                                       |
+| `HERDR_SESSION_NOT_RUNNING`    | 4    | herdr session list                                                                        |
+| `HOOK_FAILED`                  | 4    |                                                                                           |
+| `INTERACTION_REQUIRED`         | 2    | <usage>                                                                                   |
+| `INVALID_ARGUMENT`             | 2    | <usage>                                                                                   |
+| `INVALID_CONFIG`               | 2    | Edit <path> to fix the configuration syntax or values, then retry.                        |
+| `INVALID_GLOBAL_TOML`          | 2    | Edit <path> to fix the TOML syntax or root entries, then retry.                           |
+| `INVALID_LABEL_FIELD`          | 2    | Pass fields as key=value pairs, using names and types declared for the label in dev.yaml. |
+| `INVALID_MANIFEST`             | 2    | Edit <filePath> to fix the workspace manifest, then retry.                                |
+| `INVALID_MOUNT_PATH`           | 2    | Choose a relative mount path without '..' or an absolute path prefix.                     |
+| `INVALID_MOUNT_PLAN`           | 2    | Pass --mounts-json as a JSON array of {source, branch?, path?, reason?, setup?} objects.  |
+| `INVALID_SOURCE`               | 2    | Pass a repository URL or local path.                                                      |
+| `INVALID_UPDATE_PLAN`          | 1    |                                                                                           |
+| `INVALID_WORKSPACE_NAME`       | 2    | Pass a non-empty workspace name without path separators.                                  |
+| `LABEL_NOT_FOUND`              | 1    | dev label list                                                                            |
+| `LABEL_VALIDATION`             | 2    | Check the label fields and repository assignments in dev.yaml, then retry.                |
+| `LAUNCHER_INVALID`             | 2    | dev ws start --help                                                                       |
+| `LAUNCHER_NOT_INTERACTIVE`     | 2    | dev ws start <workspace> --in tern                                                        |
+| `LAUNCHER_REQUIRED`            | 2    | dev ws start <workspace> --in tern                                                        |
+| `LAUNCHER_SESSION_UNSUPPORTED` | 2    | dev ws start <workspace> --in herdr --session <name>                                      |
+| `MANIFEST_NOT_FOUND`           | 1    | dev ls                                                                                    |
+| `MIRROR_ADMIN_MISSING`         | 1    | dev mirror ls                                                                             |
+| `MIRROR_PATH_COLLISION`        | 3    | git -C "<path>" status                                                                    |
+| `MOUNT_ALREADY_DECLARED`       | 3    | dev ws status                                                                             |
+| `MOUNT_ALREADY_EXISTS`         | 3    | dev ws status                                                                             |
+| `MOUNT_NOT_FOUND`              | 1    | dev ws status                                                                             |
+| `MOUNT_PATH_EXISTS_ON_DISK`    | 3    | dev ws add <repository> --path <another-name>                                             |
+| `MOUNT_PATH_OVERLAP`           | 3    | Choose a mount path that does not overlap another repository's path.                      |
+| `NETWORK`                      | 4    | Check connectivity to the repository or provider, then retry.                             |
+| `NOT_FOUND`                    | 1    | Check the repository URL or provider resource, then retry.                                |
+| `PATH_OUTSIDE_ROOT`            | 2    | Choose a path inside <root>.                                                              |
+| `PROVIDER_NOT_CONFIGURED`      | 2    | dev provider add <type>                                                                   |
+| `PROVIDER_NOT_FOUND`           | 2    | dev provider list                                                                         |
+| `PULL_REQUEST_UNAVAILABLE`     | 4    | dev pr list                                                                               |
+| `QMD_FAILED`                   | 4    | dev qmd sync --help                                                                       |
+| `RATE_LIMITED`                 | 4    | Wait for the provider rate limit to reset, then retry.                                    |
+| `REBASE_ABORT_FAILED`          | 1    | git -C "<worktreePath>" status                                                            |
+| `REF_NOT_FOUND`                | 2    | git ls-remote --heads --tags "<repository>"                                               |
+| `REMOVE_FAILED`                | 1    | git -C "<path>" status                                                                    |
+| `ROOT_ALIAS_EXISTS`            | 3    | dev roots                                                                                 |
+| `ROOT_NOT_FOUND`               | 2    | dev roots                                                                                 |
+| `SETUP_BLOCKED`                | 3    | dev ws setup <workspaceName> --consent # allow the setup commands dev does not trust      |
+| `SETUP_FAILED`                 | 4    | Fix the command that failed, then rerun: dev ws setup <workspaceName>                     |
+| `SOURCE_AMBIGUOUS`             | 2    | <usage>                                                                                   |
+| `SOURCE_NOT_FOUND`             | 2    | <usage>                                                                                   |
+| `STASH_RESTORE_FAILED`         | 1    | <recovery>                                                                                |
+| `TERN_COMMAND_FAILED`          | 4    | tern ls                                                                                   |
+| `TERN_INVALID_RESPONSE`        | 4    | tern --version                                                                            |
+| `UNKNOWN_COMMAND`              | 2    | <usage>                                                                                   |
+| `UNKNOWN_OPTION`               | 2    | <usage>                                                                                   |
+| `UNMANAGED_CHECKOUT`           | 3    | git -C "<path>" status                                                                    |
+| `UNSAFE_REMOVE`                | 3    | git -C <path> status                                                                      |
+| `UNTRUSTED_HOOK_BLOCKED`       | 3    | rerun with --consent to allow hooks from <repository>                                     |
+| `WORKSET_CONFIG_UNWRITABLE`    | 2    | Use a dev root with dev.yaml: dev init <path>.                                            |
+| `WORKSET_EXISTS`               | 3    | dev workset list                                                                          |
+| `WORKSET_LAST_MEMBER`          | 3    | dev workset show <workset>                                                                |
+| `WORKSET_MEMBER_EXISTS`        | 3    | dev workset list                                                                          |
+| `WORKSET_MEMBER_NOT_FOUND`     | 1    | dev workset list                                                                          |
+| `WORKSET_NOT_FOUND`            | 1    | dev workset list                                                                          |
+| `WORKSPACE_ALREADY_EXISTS`     | 3    | dev go <name>                                                                             |
+| `WORKSPACE_NOT_FOUND`          | 1    | dev ls                                                                                    |
+| `WORKTREE_NOT_FOUND`           | 1    | dev ws update                                                                             |
 
 ## `dev`
 
@@ -133,7 +140,7 @@ Developer CLI & Workspace Engine
 | `dev update`     | Converge mounts to ws.md: create missing ones, fix revisions, fast-forward clean ones                                  |
 | `dev use`        | Switch active dev root environment or update global default                                                            |
 | `dev go`         | Select a workspace and print its path for shell navigation                                                             |
-| `dev start`      | Start or focus OMP in HerdR for a dev workspace                                                                        |
+| `dev start`      | Start or focus OMP for a dev workspace                                                                                 |
 | `dev current`    | Show which dev root is active and why                                                                                  |
 | `dev roots`      | List registered dev root environments from ~/.dev.toml                                                                 |
 | `dev root`       | Register, select, and unregister dev roots                                                                             |
@@ -238,16 +245,18 @@ Select a workspace and print its path for shell navigation
 
 ## `dev start`
 
-Start or focus OMP in HerdR for a dev workspace
+Start or focus OMP for a dev workspace
 
-**Usage:** `dev start [query] [--root <value>] [--session <value>] [--json]`
+**Usage:** `dev start [query] [--root <value>] [--in <value>] [--session <value>] [--print] [--json]`
 
-| Argument            | Type       | Description                            |
-| ------------------- | ---------- | -------------------------------------- |
-| `query`             | positional | Optional workspace name or fuzzy query |
-| `--root <value>`    | string     | Explicit dev root directory            |
-| `--session <value>` | string     | HerdR session to target                |
-| `--json`            | boolean    | Output in structured JSON format       |
+| Argument            | Type       | Description                                              |
+| ------------------- | ---------- | -------------------------------------------------------- |
+| `query`             | positional | Optional workspace name or fuzzy query                   |
+| `--root <value>`    | string     | Explicit dev root directory                              |
+| `--in <value>`      | string     | Launcher: terminal, tern or herdr                        |
+| `--session <value>` | string     | HerdR session to target                                  |
+| `--print`           | boolean    | Show the directory and command without starting anything |
+| `--json`            | boolean    | Output in structured JSON format                         |
 
 ## `dev current`
 
@@ -410,7 +419,7 @@ Manage task-oriented multi-repo workspaces
 | `dev ws path`      | Print absolute path of target or current workspace                                    |
 | `dev ws jump`      | Print jump target path for shell cd integration                                       |
 | `dev ws pick`      | Interactive picker for workspace mounts                                               |
-| `dev ws start`     | Start or focus OMP in HerdR for a dev workspace                                       |
+| `dev ws start`     | Start or focus OMP for a dev workspace                                                |
 
 ## `dev ws init`
 
@@ -648,16 +657,18 @@ Interactive picker for workspace mounts
 
 ## `dev ws start`
 
-Start or focus OMP in HerdR for a dev workspace
+Start or focus OMP for a dev workspace
 
-**Usage:** `dev ws start [query] [--root <value>] [--session <value>] [--json]`
+**Usage:** `dev ws start [query] [--root <value>] [--in <value>] [--session <value>] [--print] [--json]`
 
-| Argument            | Type       | Description                            |
-| ------------------- | ---------- | -------------------------------------- |
-| `query`             | positional | Optional workspace name or fuzzy query |
-| `--root <value>`    | string     | Explicit dev root directory            |
-| `--session <value>` | string     | HerdR session to target                |
-| `--json`            | boolean    | Output in structured JSON format       |
+| Argument            | Type       | Description                                              |
+| ------------------- | ---------- | -------------------------------------------------------- |
+| `query`             | positional | Optional workspace name or fuzzy query                   |
+| `--root <value>`    | string     | Explicit dev root directory                              |
+| `--in <value>`      | string     | Launcher: terminal, tern or herdr                        |
+| `--session <value>` | string     | HerdR session to target                                  |
+| `--print`           | boolean    | Show the directory and command without starting anything |
+| `--json`            | boolean    | Output in structured JSON format                         |
 
 ## `dev mirror`
 

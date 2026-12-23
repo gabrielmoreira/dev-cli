@@ -205,10 +205,10 @@ dev qmd sync index:platform-docs
 A workspace is already a brief: `ws.md` holds the objective, the decisions so far and the next steps, and the repositories the task needs are one folder down. Point an agent at the folder, or let `dev` start one there:
 
 ```bash
-dev start           # dev ws start: opens OMP in a HerdR pane for this workspace, and finds it again next time
+dev start           # dev ws start: opens OMP for this workspace: here, in a Tern tab or in HerdR
 ```
 
-The workspace, pull request and work item commands take `--json`, and `dev --help --llms` prints the command contract in a form written for models, so an agent can drive `dev` itself. [OMP](https://omp.sh) and [HerdR](https://herdr.dev) are optional; see [Integrations](docs/integrations.md).
+The workspace, pull request and work item commands take `--json`, and `dev --help --llms` prints the command contract in a form written for models, so an agent can drive `dev` itself. [OMP](https://omp.sh), [Tern](https://tern.sh) and [HerdR](https://herdr.dev) are optional; see [Integrations](docs/integrations.md).
 
 ## How it fits together
 
@@ -240,6 +240,6 @@ Under the hood every repository is cloned once, as a bare mirror in `.dev/`, and
 ## More
 
 - [Setup](docs/setup.md): what `dev init` creates, credentials, several roots, shell integration for each shell.
-- [Integrations](docs/integrations.md): OMP, HerdR and QMD in detail.
+- [Integrations](docs/integrations.md): OMP, Tern, HerdR and QMD in detail.
 - [Command reference](docs/commands.md), generated from the CLI. `dev <command> --help` works everywhere.
 - [Contributing](CONTRIBUTING.md): building, testing, and regenerating the demo.

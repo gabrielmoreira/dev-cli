@@ -61,11 +61,11 @@ describe("subcommand help (UX)", () => {
     expect(await findUnknownOption(["nosuchcommand", "--bogus"])).toBeUndefined();
   });
 
-  it("renders ws start as the HerdR OMP entrypoint", async () => {
+  it("renders ws start as the OMP entrypoint", async () => {
     const out = await formatCommandHelp(["ws", "start"]);
 
     expect(out).toContain("dev ws start");
-    expect(out).toContain("Start or focus OMP in HerdR for a dev workspace");
+    expect(out).toContain("Start or focus OMP for a dev workspace");
   });
 
   describe("dev ws <sub> --help routes to subcommand help", () => {

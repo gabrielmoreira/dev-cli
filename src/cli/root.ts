@@ -64,7 +64,8 @@ A label names a group of repositories.
 - Update the documentation index: \`dev qmd sync\`, when requested.
 - Open the current workspace's coding agent: \`dev ws start\`.
   Use \`dev ws start <workspace-name>\` for another workspace.
-  This uses OMP, the agent, and HerdR, its terminal manager.
+  This runs OMP, the agent, in this terminal, a Tern tab or a HerdR pane;
+  choose with \`--in terminal|tern|herdr\`.
 
 Replace values in angle brackets with your own values.
 Read \`dev skill\` for how to operate this root, unless you already have the

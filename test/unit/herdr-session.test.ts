@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import * as herdr from "../../src/herdr.ts";
+import * as herdr from "../../src/launchers/herdr.ts";
 
 const SESSIONS_TABLE = `name                 status   directory                    socket
 default              running  C:\\Users\\x\\herdr           C:\\Users\\x\\herdr\\herdr.sock
@@ -134,5 +134,59 @@ describe("herdr session resolution", () => {
     expect(result.session).toBeUndefined();
     expect(calls.some((call) => call[0] === "session")).toBe(false);
     expect(calls.some((call) => call.includes("--session"))).toBe(false);
+  });
+});
+
+describe("herdr agent start on a busy pane", () => {
+  const busy = {
+    exitCode: 1,
+    stdout: "",
+    stderr: '{"error":{"code":"agent_pane_busy","message":"busy"}}',
+  };
+
+  function withStarts(failures: number, ready = false) {
+    const { deps, calls } = fakeDeps({ sessions: "" });
+    const run = deps.run;
+    let starts = 0;
+    deps.run = async (args) => {
+      if (args[0] === "agent" && args[1] === "start" && (starts += 1) <= failures) {
+        calls.push(args);
+        return busy;
+      }
+      if (args[0] === "agent" && args[1] === "list" && ready && starts > 0) {
+        calls.push(args);
+        const agent = {
+          pane_id: "w9:p1",
+          workspace_id: "w9",
+          agent: "omp",
+          interactive_ready: true,
+        };
+        const result = { type: "agent_list", agents: [agent] };
+        return { exitCode: 0, stdout: JSON.stringify({ result }), stderr: "" };
+      }
+      return await run(args);
+    };
+    const count = () => calls.filter((call) => call.includes("start")).length;
+    return { deps, count };
+  }
+
+  it("retries until the pane takes the agent", async () => {
+    const { deps, count } = withStarts(2);
+    await expect(herdr.startWorkspace(input, deps)).resolves.toMatchObject({ paneId: "w9:p1" });
+    expect(count()).toBe(3);
+  });
+
+  it("gives up after the retry budget", async () => {
+    const { deps, count } = withStarts(Number.POSITIVE_INFINITY);
+    await expect(herdr.startWorkspace(input, deps)).rejects.toMatchObject({
+      code: "HERDR_COMMAND_FAILED",
+    });
+    expect(count()).toBe(21);
+  });
+
+  it("does not start a second agent when the first one did start", async () => {
+    const { deps, count } = withStarts(Number.POSITIVE_INFINITY, true);
+    await expect(herdr.startWorkspace(input, deps)).resolves.toMatchObject({ reused: false });
+    expect(count()).toBe(1);
   });
 });

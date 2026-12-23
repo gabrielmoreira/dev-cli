@@ -1,33 +1,49 @@
 # Integrations
 
-`dev` can connect three independent tools. None is required; each one is detected when installed.
+`dev` can connect these independent tools. None is required.
 
 - [OMP](https://omp.sh) is the coding agent opened for a dev workspace.
-- [HerdR](https://herdr.dev) keeps agent terminals organized and running.
+- Tern and [HerdR](https://herdr.dev) are places the agent can run besides your current terminal.
 - [QMD](https://github.com/tobi/qmd) is a local search engine for documentation and knowledge bases.
 
-## Open the right OMP in HerdR
+## Open OMP in a workspace
 
-Install OMP and HerdR if you do not have them yet:
+Install OMP if you do not have it yet:
 
 ```bash
 mise use -g github:can1357/oh-my-pi
-mise use -g herdr
 ```
 
-On Windows, install HerdR from PowerShell instead:
-
-```powershell
-irm https://herdr.dev/install.ps1 | iex
-```
-
-Then open OMP in a workspace:
+Then:
 
 ```bash
 dev ws start gh-can1357-oh-my-pi
 ```
 
-`dev` uses the workspace directory as the pane working directory. It reuses an existing ready OMP, starts OMP in an available matching pane, or creates a named HerdR workspace and agent when neither exists. The command works from a HerdR pane or a normal terminal. If no server is running, it starts one and waits for readiness; an interactive call from a normal terminal then hands that terminal to the HerdR client, attached to the chosen session, and returns when you close it. `--json` performs the same server orchestration without taking over the calling terminal.
+### Where it runs
+
+A launcher decides where OMP runs. The first of these that applies wins:
+
+1. `--in terminal|tern|herdr`
+2. the `DEV_LAUNCHER` environment variable
+3. `launcher = "tern"` (or `"herdr"`, `"terminal"`) in `~/.dev.toml`
+4. inside a HerdR pane: `herdr`
+5. inside a Tern pane: `tern`
+6. an interactive terminal: `terminal`
+
+A script or agent with none of these gets `LAUNCHER_REQUIRED`. A launcher that fails never falls back to another one.
+
+- `terminal` runs OMP here, in the workspace directory, and returns its exit code. It needs a terminal, so it rejects `--json`.
+- `tern` focuses the Tern tab already running OMP for the workspace, or opens a new one. It finds tabs that `dev` or `tern new` started with OMP, not an `omp` you typed into a shell. `TERN_EXE` overrides the `tern` executable.
+- `herdr` reuses a ready OMP, starts OMP in a matching pane, or creates a named HerdR workspace and agent. It starts the HerdR server if needed; an interactive call from a normal terminal then hands that terminal to the HerdR client and returns when you close it. `--session <name>` picks one of several running sessions.
+
+Install HerdR with `mise use -g herdr`, or on Windows from PowerShell:
+
+```powershell
+irm https://herdr.dev/install.ps1 | iex
+```
+
+To open the tab yourself, `dev ws start <workspace> --print --json` returns the directory and command without starting anything.
 
 A partial name is enough when it identifies one workspace (`dev ws start adob`). When several workspaces match in an interactive terminal, `dev` asks which one to start. Inside a workspace, `dev ws start` with no argument targets that workspace.
 

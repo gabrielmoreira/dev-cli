@@ -125,6 +125,8 @@ describe("dev ws start CLI", () => {
           PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
           HERDR_ENV: options.insideHerdr ? "1" : undefined,
           HERDR_CALLS: callsPath,
+          // Selection must come from HERDR_ENV alone; a session outside HerdR names it.
+          DEV_LAUNCHER: options.insideHerdr ? undefined : "herdr",
           HERDR_SCENARIO: options.scenario,
           HERDR_WORKSPACE_PATH: workspacePath,
         },
@@ -153,10 +155,9 @@ describe("dev ws start CLI", () => {
     expect(JSON.parse(result.stdout)).toEqual({
       workspace: "payment-fix",
       path: workspacePath,
-      herdrWorkspaceId: "w7",
-      paneId: "w7:p1",
-      agentName: "payment-fix-omp",
+      launcher: "herdr",
       reused: false,
+      target: { herdrWorkspaceId: "w7", paneId: "w7:p1", agentName: "payment-fix-omp" },
     });
     const calls = (await readFile(callsPath, "utf8"))
       .trim()
@@ -185,9 +186,7 @@ describe("dev ws start CLI", () => {
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
-      herdrWorkspaceId: "w1",
-      paneId: "w1:p1",
-      agentName: "payment-fix-omp",
+      target: { herdrWorkspaceId: "w1", paneId: "w1:p1", agentName: "payment-fix-omp" },
       reused: true,
     });
     const calls = (await readFile(callsPath, "utf8"))
@@ -206,9 +205,7 @@ describe("dev ws start CLI", () => {
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
-      herdrWorkspaceId: "w1",
-      paneId: "w1:p1",
-      agentName: "payment-fix-omp",
+      target: { herdrWorkspaceId: "w1", paneId: "w1:p1", agentName: "payment-fix-omp" },
       reused: false,
     });
     const calls = (await readFile(callsPath, "utf8"))
@@ -228,10 +225,9 @@ describe("dev ws start CLI", () => {
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
-      herdrWorkspaceId: "w7",
-      paneId: "w7:p1",
-      agentName: "payment-fix-omp",
+      launcher: "herdr",
       reused: false,
+      target: { herdrWorkspaceId: "w7", paneId: "w7:p1", agentName: "payment-fix-omp" },
     });
     const calls = (await readFile(callsPath, "utf8"))
       .trim()
@@ -253,8 +249,7 @@ describe("dev ws start CLI", () => {
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       workspace: "payment-fix",
-      herdrWorkspaceId: "w7",
-      agentName: "payment-fix-omp",
+      target: { herdrWorkspaceId: "w7", agentName: "payment-fix-omp" },
       reused: false,
     });
     const calls = (await readFile(callsPath, "utf8"))
@@ -300,12 +295,37 @@ describe("dev ws start CLI", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(calls.slice(0, 5)).toEqual([
-      ["session", "list"],
-      ["status", "server"],
-      ["server"],
-      ["status", "server"],
-      ["pane", "list"],
-    ]);
+    // The server logs its own start, so the readiness polls around it may vary.
+    const names = calls.map((call) => call.join(" "));
+    expect(names.slice(0, 2)).toEqual(["session list", "status server"]);
+    expect(names).toContain("server");
+    expect(names.indexOf("pane list")).toBeGreaterThan(names.indexOf("server"));
+  });
+
+  it("prints what it would run without starting anything", async () => {
+    await writeFile(callsPath, "");
+    const proc = Bun.spawn(
+      [
+        "bun",
+        "run",
+        cliPath,
+        "ws",
+        "start",
+        "payment-fix",
+        "--root",
+        tempRoot,
+        "--print",
+        "--json",
+      ],
+      { env: { ...process.env, TERN_PANE: undefined, HERDR_ENV: undefined }, stdout: "pipe" },
+    );
+
+    expect(await proc.exited).toBe(0);
+    expect(JSON.parse(await new Response(proc.stdout).text())).toEqual({
+      workspace: "payment-fix",
+      path: workspacePath,
+      command: ["omp"],
+    });
+    expect(await readFile(callsPath, "utf8")).toBe("");
   });
 });

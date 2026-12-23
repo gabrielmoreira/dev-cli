@@ -1,7 +1,6 @@
 import { defineCommand } from "citty";
 import { join } from "node:path";
 import * as ws from "../ws.ts";
-import * as herdr from "../herdr.ts";
 import * as git from "../git.ts";
 import * as fs from "../fs.ts";
 import * as manifest from "../manifest.ts";
@@ -38,7 +37,11 @@ import {
   resolveWorkspaceMountScope,
 } from "./workspace-input.ts";
 import { hasExplicitSubcommand, runNestedCommand } from "./run.ts";
-import { reportError } from "./errors.ts";
+import { reportError, reportExitCode } from "./errors.ts";
+import { getGlobalConfigPath, loadGlobalConfig } from "../global.ts";
+import { createLauncher, describeTarget } from "../launchers/index.ts";
+import { selectLauncher } from "../launchers/select.ts";
+import { LauncherError } from "../launchers/types.ts";
 function reportWorkspaceError(error: unknown, config: RuntimeConfig, json?: boolean): number {
   if (error instanceof ws.WorkspaceError && error.details) {
     if (
@@ -2300,10 +2303,12 @@ export const wsPickCommand = defineCommand({
   },
 });
 
+const AGENT_COMMAND = ["omp"];
+
 export const wsStartCommand = defineCommand({
   meta: {
     name: "start",
-    description: "Start or focus OMP in HerdR for a dev workspace",
+    description: "Start or focus OMP for a dev workspace",
   },
   args: {
     query: {
@@ -2312,7 +2317,12 @@ export const wsStartCommand = defineCommand({
       required: false,
     },
     root: { type: "string", description: "Explicit dev root directory" },
+    in: { type: "string", description: "Launcher: terminal, tern or herdr" },
     session: { type: "string", description: "HerdR session to target" },
+    print: {
+      type: "boolean",
+      description: "Show the directory and command without starting anything",
+    },
     json: { type: "boolean", description: "Output in structured JSON format" },
   },
   async run({ args }) {
@@ -2334,42 +2344,53 @@ export const wsStartCommand = defineCommand({
     );
 
     try {
-      const interactive = canPrompt(ambient);
-      const result = await herdr.startWorkspace(
-        {
-          workspace: workspace.value,
-          path: workspacePath,
-          insideHerdr: ambient.env.HERDR_ENV === "1",
-          session: args.session,
-        },
-        interactive
-          ? {
-              ...herdr.defaultDeps,
-              interactions: {
-                chooseSession: async (sessions) =>
-                  await ui.select({
-                    message: "Which HerdR session?",
-                    hint: "Choose the terminal session where dev starts or finds your agent.",
-                    options: sessions.map((session) => ({
-                      label: session.name,
-                      value: session.name,
-                    })),
-                  }),
-              },
-            }
-          : undefined,
-      );
+      const request = {
+        workspace: workspace.value,
+        path: workspacePath,
+        command: AGENT_COMMAND,
+        session: args.session,
+      };
+      if (args.print) {
+        const { session: _session, ...data } = request;
+        ui.result({
+          data,
+          json: args.json,
+          text: () => `cd ${JSON.stringify(data.path)} && ${data.command.join(" ")}`,
+        });
+        return 0;
+      }
+
+      const interactive = canPrompt(ambient) && !args.json;
+      const home = ambient.env.HOME || ambient.env.USERPROFILE;
+      const id = selectLauncher({
+        flag: args.in,
+        env: ambient.env,
+        configured: (await loadGlobalConfig(getGlobalConfigPath(home))).launcher,
+        interactive,
+      });
+      if (args.session && id !== "herdr") {
+        throw new LauncherError(
+          "LAUNCHER_SESSION_UNSUPPORTED",
+          `--session targets HerdR, but the launcher is '${id}'.`,
+        );
+      }
+      const launcher = createLauncher(id, { env: ambient.env, interactive });
+      const { result, attach } = await launcher.start(request);
       await ws.recordUse({ root: config.root, workspaceName: result.workspace });
+
+      if (id === "terminal") {
+        ui.info(`↳ Starting OMP in ${result.path}…`);
+        return reportExitCode(await attach!());
+      }
       ui.result({
         data: result,
         json: args.json,
         text: () =>
-          `${result.reused ? "Focused" : "Started"} OMP '${result.agentName}' for workspace '${result.workspace}' in HerdR${result.session ? ` session '${result.session}'` : ""}.`,
+          `${result.reused ? "Focused" : "Started"} OMP for workspace '${result.workspace}' in ${describeTarget(result)}.`,
       });
-      // Outside HerdR, hand this terminal to its client; dev returns when it closes.
-      if (interactive && !args.json && ambient.env.HERDR_ENV !== "1") {
+      if (attach) {
         ui.info("↳ Opening HerdR in this terminal…");
-        await herdr.openClient(result.session);
+        await attach();
       }
       return 0;
     } catch (error) {

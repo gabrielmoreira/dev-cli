@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import * as fs from "./fs.ts";
+import { LAUNCHER_IDS, type LauncherId } from "./launchers/types.ts";
 
 export interface GlobalRootEntry {
   path: string;
@@ -9,11 +10,14 @@ export interface GlobalRootEntry {
 
 export interface GlobalConfig {
   default_root?: string;
+  /** Where `dev ws start` runs the agent; a machine preference. */
+  launcher?: LauncherId;
   roots: Record<string, GlobalRootEntry>;
 }
 
 const globalConfigSchema = z.object({
   default_root: z.string().optional(),
+  launcher: z.enum(LAUNCHER_IDS).optional(),
   roots: z.record(z.string(), z.object({ path: z.string() })).default({}),
 });
 
@@ -58,10 +62,9 @@ export function parseGlobalToml(content: string, configPath = "~/.dev.toml"): Gl
 export function serializeGlobalToml(config: GlobalConfig): string {
   const lines: string[] = [];
 
-  if (config.default_root) {
-    lines.push(`default_root = ${JSON.stringify(config.default_root)}`);
-    lines.push("");
-  }
+  if (config.default_root) lines.push(`default_root = ${JSON.stringify(config.default_root)}`);
+  if (config.launcher) lines.push(`launcher = ${JSON.stringify(config.launcher)}`);
+  if (lines.length > 0) lines.push("");
 
   const aliases = Object.keys(config.roots || {}).sort();
   for (const alias of aliases) {
