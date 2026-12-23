@@ -25,9 +25,25 @@ function timedOutResult(exitCode: number): Pick<ShellExecResult, "exitCode" | "t
   return { exitCode: exitCode || 124, timedOut: true };
 }
 
+/** Every process started by `pid`, directly or not. Empty when `ps` is missing. */
+async function descendantsOf(pid: number): Promise<number[]> {
+  try {
+    const ps = Bun.spawn(["ps", "-A", "-o", "pid=,ppid="], { stdout: "pipe", stderr: "ignore" });
+    const rows = (await new Response(ps.stdout).text())
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).map(Number));
+    const found = [pid];
+    for (const parent of found)
+      for (const [child, ppid] of rows) if (child && ppid === parent) found.push(child);
+    return found.slice(1);
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Stops a process and what it started. On Windows `kill()` ends only that process, and `git` and
- * `az` there are launchers: the real work would go on after dev reported a timeout.
+ * Stops a process and what it started. Stopping `git` alone leaves its helpers running: on Windows
+ * `git` and `az` are launchers, and elsewhere `git-remote-https` keeps the connection open.
  */
 export async function killProcessTree(proc: { pid: number; kill(): void }): Promise<void> {
   if (process.platform === "win32") {
@@ -39,8 +55,19 @@ export async function killProcessTree(proc: { pid: number; kill(): void }): Prom
     } catch {
       // Without taskkill, stopping the launcher below is the best left.
     }
+    proc.kill();
+    return;
   }
+  // Listed first: once the parent is gone, its children no longer point to it.
+  const children = await descendantsOf(proc.pid);
   proc.kill();
+  for (const child of children) {
+    try {
+      process.kill(child, "SIGTERM");
+    } catch {
+      // Already gone.
+    }
+  }
 }
 
 async function readText(reader: ByteReader): Promise<string> {
