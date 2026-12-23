@@ -328,4 +328,23 @@ describe("dev ws start CLI", () => {
     });
     expect(await readFile(callsPath, "utf8")).toBe("");
   });
+
+  it.each([
+    ["payment-fix", 0],
+    ["payment", 1],
+  ] as const)("touch %s marks only an existing workspace as used", async (name, exitCode) => {
+    const recentPath = join(tempRoot, ".dev", "state", "recent.json");
+    await fs.writeTextAtomic(recentPath, "{}");
+    const proc = Bun.spawn(
+      ["bun", "run", cliPath, "ws", "touch", name, "--root", tempRoot, "--json"],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+
+    expect(await proc.exited).toBe(exitCode);
+    const recent = JSON.parse(await fs.readText(recentPath));
+    expect(Object.keys(recent)).toEqual(exitCode === 0 ? [name] : []);
+  });
 });

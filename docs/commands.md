@@ -420,6 +420,7 @@ Manage task-oriented multi-repo workspaces
 | `dev ws jump`      | Print jump target path for shell cd integration                                       |
 | `dev ws pick`      | Interactive picker for workspace mounts                                               |
 | `dev ws start`     | Start or focus OMP for a dev workspace                                                |
+| `dev ws touch`     | Mark a workspace as just used, for tools that open it themselves                      |
 
 ## `dev ws init`
 
@@ -669,6 +670,18 @@ Start or focus OMP for a dev workspace
 | `--session <value>` | string     | HerdR session to target                                  |
 | `--print`           | boolean    | Show the directory and command without starting anything |
 | `--json`            | boolean    | Output in structured JSON format                         |
+
+## `dev ws touch`
+
+Mark a workspace as just used, for tools that open it themselves
+
+**Usage:** `dev ws touch [workspace] [--root <value>] [--json]`
+
+| Argument         | Type       | Description                      |
+| ---------------- | ---------- | -------------------------------- |
+| `workspace`      | positional | Workspace name                   |
+| `--root <value>` | string     | Explicit dev root directory      |
+| `--json`         | boolean    | Output in structured JSON format |
 
 ## `dev mirror`
 

@@ -2399,6 +2399,48 @@ export const wsStartCommand = defineCommand({
   },
 });
 
+export const wsTouchCommand = defineCommand({
+  meta: {
+    name: "touch",
+    description: "Mark a workspace as just used, for tools that open it themselves",
+  },
+  args: {
+    workspace: { type: "positional", description: "Workspace name", required: false },
+    root: { type: "string", description: "Explicit dev root directory" },
+    json: { type: "boolean", description: "Output in structured JSON format" },
+  },
+  async run({ args }) {
+    const config = getActiveConfig(args.root);
+    const workspace = await resolveWorkspaceInput({
+      value: args.workspace,
+      root: config.root,
+      workspacePrefix: config.workspacePrefix,
+      command: "ws touch",
+      usage: "dev ws touch [workspace]",
+    });
+
+    try {
+      const path = ws.deriveWorkspacePath(config.root, workspace.value, config.workspacePrefix);
+      if (!fs.exists(join(path, "ws.md"))) {
+        throw new ws.WorkspaceError(
+          "WORKSPACE_NOT_FOUND",
+          `Workspace '${workspace.value}' does not exist.`,
+          { kind: "workspace", value: workspace.value, candidates: [], usage: "dev ls" },
+        );
+      }
+      await ws.recordUse({ root: config.root, workspaceName: workspace.value });
+      ui.result({
+        data: { workspace: workspace.value },
+        json: args.json,
+        text: () => `Marked '${workspace.value}' as just used.`,
+      });
+      return 0;
+    } catch (error) {
+      return reportWorkspaceError(error, config, args.json);
+    }
+  },
+});
+
 export const wsCommand = defineCommand({
   meta: {
     name: "ws",
@@ -2426,6 +2468,7 @@ export const wsCommand = defineCommand({
     jump: wsJumpCommand,
     pick: wsPickCommand,
     start: wsStartCommand,
+    touch: wsTouchCommand,
   },
   async run({ args, rawArgs }) {
     if (await hasExplicitSubcommand(wsCommand, rawArgs)) return;
