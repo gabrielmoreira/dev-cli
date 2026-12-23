@@ -53,7 +53,7 @@ Retry marks failures the same command may get past by running again later; the J
 | `ERROR`                        | 1    |       |                                                                                           |
 | `FAILED`                       | 1    |       |                                                                                           |
 | `FILE_LOCKED`                  | 3    | yes   | Wait for the active writer of <path> to finish, then retry.                               |
-| `FILE_NOT_FOUND`               | 2    |       | dev ws files <workspace>                                                                  |
+| `FILE_NOT_FOUND`               | 2    |       | List the parent folder again; the path may have been removed.                             |
 | `HERDR_AMBIGUOUS_SESSION`      | 4    |       | Pass --session <name> explicitly.                                                         |
 | `HERDR_COMMAND_FAILED`         | 4    |       |                                                                                           |
 | `HERDR_INVALID_RESPONSE`       | 4    |       |                                                                                           |
@@ -79,6 +79,7 @@ Retry marks failures the same command may get past by running again later; the J
 | `LAUNCHER_SESSION_UNSUPPORTED` | 2    |       | dev ws start <workspace> --in herdr --session <name>                                      |
 | `MANIFEST_NOT_FOUND`           | 1    |       | dev ls                                                                                    |
 | `MIRROR_ADMIN_MISSING`         | 1    |       | dev mirror ls                                                                             |
+| `MIRROR_NOT_FOUND`             | 1    |       | dev mirror ls                                                                             |
 | `MIRROR_PATH_COLLISION`        | 3    |       | git -C "<path>" status                                                                    |
 | `MOUNT_ALREADY_DECLARED`       | 3    |       | dev ws status                                                                             |
 | `MOUNT_ALREADY_EXISTS`         | 3    |       | dev ws status                                                                             |
@@ -86,10 +87,10 @@ Retry marks failures the same command may get past by running again later; the J
 | `MOUNT_PATH_EXISTS_ON_DISK`    | 3    |       | dev ws add <repository> --path <another-name>                                             |
 | `MOUNT_PATH_OVERLAP`           | 3    |       | Choose a mount path that does not overlap another repository's path.                      |
 | `NETWORK`                      | 4    | yes   | Check connectivity to the repository or provider, then retry.                             |
-| `NOT_A_DIRECTORY`              | 2    |       | dev ws files <workspace> <folder>                                                         |
+| `NOT_A_DIRECTORY`              | 2    |       | Choose a folder; open a file with your editor.                                            |
 | `NOT_FOUND`                    | 1    |       | Check the repository URL or provider resource, then retry.                                |
+| `PATH_OUTSIDE_FOLDER`          | 2    |       | Choose a path inside the workspace or mirror being listed.                                |
 | `PATH_OUTSIDE_ROOT`            | 2    |       | Choose a path inside <root>.                                                              |
-| `PATH_OUTSIDE_WORKSPACE`       | 2    |       | dev ws files <workspace>                                                                  |
 | `PROVIDER_NOT_CONFIGURED`      | 2    |       | dev provider add <type>                                                                   |
 | `PROVIDER_NOT_FOUND`           | 2    |       | dev provider list                                                                         |
 | `PULL_REQUEST_UNAVAILABLE`     | 4    |       | dev pr list                                                                               |
@@ -735,14 +736,15 @@ Keep reference copies of repositories for reading and search
 | `--root <value>`  | string  | Explicit dev root directory                             |
 | `--json`          | boolean | Output in structured JSON format                        |
 
-| Subcommand           | Description                                                  |
-| -------------------- | ------------------------------------------------------------ |
-| `dev mirror add`     | Copy a repository as a mirror for reading, search and agents |
-| `dev mirror list`    | List all mirrors in /mirrors (optionally filtered by label)  |
-| `dev mirror sync`    | Preserve local edits, then synchronize one or all mirrors    |
-| `dev mirror track`   | Set up a sibling worktree tracking an additional branch      |
-| `dev mirror untrack` | Remove a sibling worktree for a secondary branch             |
-| `dev mirror pick`    | Interactive picker for mirrors and branches                  |
+| Subcommand           | Description                                                             |
+| -------------------- | ----------------------------------------------------------------------- |
+| `dev mirror add`     | Copy a repository as a mirror for reading, search and agents            |
+| `dev mirror list`    | List all mirrors in /mirrors (optionally filtered by label)             |
+| `dev mirror sync`    | Preserve local edits, then synchronize one or all mirrors               |
+| `dev mirror track`   | Set up a sibling worktree tracking an additional branch                 |
+| `dev mirror untrack` | Remove a sibling worktree for a secondary branch                        |
+| `dev mirror pick`    | Interactive picker for mirrors and branches                             |
+| `dev mirror files`   | List one folder of a mirror, a page at a time, for tools that browse it |
 
 ## `dev mirror add`
 
@@ -828,6 +830,21 @@ Interactive picker for mirrors and branches
 | `filter`         | positional | Optional name filter             |
 | `--root <value>` | string     | Explicit dev root directory      |
 | `--json`         | boolean    | Output in structured JSON format |
+
+## `dev mirror files`
+
+List one folder of a mirror, a page at a time, for tools that browse it
+
+**Usage:** `dev mirror files <mirror> [path] [--offset <value>] [--limit <value>] [--root <value>] [--json]`
+
+| Argument           | Type       | Description                                                                        |
+| ------------------ | ---------- | ---------------------------------------------------------------------------------- |
+| `mirror`           | positional | Mirror name, as dev mirror ls shows it Required.                                   |
+| `path`             | positional | Folder inside the mirror, relative to it or absolute; the mirror folder by default |
+| `--offset <value>` | string     | First entry to list (0-based)                                                      |
+| `--limit <value>`  | string     | Entries per page, 1 to 500                                                         |
+| `--root <value>`   | string     | Explicit dev root directory                                                        |
+| `--json`           | boolean    | Output in structured JSON format                                                   |
 
 ## `dev sync`
 

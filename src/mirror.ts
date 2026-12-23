@@ -425,6 +425,25 @@ export interface MirrorEntry {
   sourceUrl?: string;
 }
 
+/** The folder of mirror `name`, found on disk without running git. */
+export async function findPath(
+  input: { root: string; canonicalPrefix?: string; name: string },
+  deps: MirrorDeps = defaultDeps,
+): Promise<string> {
+  const paths = await findRepoWorktrees(
+    checkoutsDir({ root: input.root, canonicalPrefix: input.canonicalPrefix }),
+    deps,
+  );
+  const found = paths.find((path) => basename(path) === input.name);
+  if (!found)
+    throw new CanonicalMirrorError("MIRROR_NOT_FOUND", `Mirror '${input.name}' does not exist.`, {
+      kind: "mirror",
+      value: input.name,
+      candidates: paths.map((path) => basename(path)),
+    });
+  return found;
+}
+
 /** Name, path and URL of every mirror, read from files only, so a list can be drawn at once. */
 export async function listEntries(
   input: { root: string; canonicalPrefix?: string },

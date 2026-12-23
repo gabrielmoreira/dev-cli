@@ -4,7 +4,7 @@ import { parseWorkspace } from "./manifest.ts";
 
 export class WorkspaceFilesError extends Error {
   constructor(
-    readonly code: "PATH_OUTSIDE_WORKSPACE" | "NOT_A_DIRECTORY" | "FILE_NOT_FOUND",
+    readonly code: "PATH_OUTSIDE_FOLDER" | "NOT_A_DIRECTORY" | "FILE_NOT_FOUND",
     message: string,
     readonly details: Record<string, unknown>,
   ) {
@@ -15,7 +15,7 @@ export class WorkspaceFilesError extends Error {
 
 export interface FileEntry {
   name: string;
-  /** The path as seen from the workspace folder, not the link target. */
+  /** The path as seen from the listed folder, not the link target. */
   path: string;
   /** True also for a link whose target is a directory. */
   directory: boolean;
@@ -28,7 +28,7 @@ export interface FileEntry {
 
 export interface FilePage {
   path: string;
-  /** Relative to the workspace folder, with `/`; empty for the folder itself. */
+  /** Relative to the workspace or mirror, with `/`; empty for the folder itself. */
   relativePath: string;
   entries: FileEntry[];
   total: number;
@@ -44,16 +44,19 @@ function outside(base: string, target: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
+/** What the folder being listed is, for messages. */
+export type FolderKind = "workspace" | "mirror";
+
 /**
- * Resolves `input` (relative to the workspace, or absolute) to a path inside it. Refuses one that
- * leaves the workspace by its spelling or through a link anywhere along it.
+ * Resolves `input` (relative to the folder, or absolute) to a path inside it. Refuses one that
+ * leaves the folder by its spelling or through a link anywhere along it.
  */
-async function insideWorkspace(workspacePath: string, input: string | undefined) {
-  const base = resolve(workspacePath);
+async function insideFolder(folder: string, kind: FolderKind, input: string | undefined) {
+  const base = resolve(folder);
   const target = input ? resolve(base, input) : base;
   const refuse = () =>
-    new WorkspaceFilesError("PATH_OUTSIDE_WORKSPACE", `'${input}' is outside the workspace.`, {
-      workspacePath: base,
+    new WorkspaceFilesError("PATH_OUTSIDE_FOLDER", `'${input}' is outside the ${kind}.`, {
+      folder: base,
       path: input,
     });
   if (outside(base, target)) throw refuse();
@@ -61,8 +64,8 @@ async function insideWorkspace(workspacePath: string, input: string | undefined)
   try {
     real = await realpath(target);
   } catch {
-    throw new WorkspaceFilesError("FILE_NOT_FOUND", `'${input}' does not exist in the workspace.`, {
-      workspacePath: base,
+    throw new WorkspaceFilesError("FILE_NOT_FOUND", `'${input}' does not exist in the ${kind}.`, {
+      folder: base,
       path: input,
     });
   }
@@ -73,18 +76,19 @@ async function insideWorkspace(workspacePath: string, input: string | undefined)
 const compare = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 
 /**
- * One page of a folder in the workspace: folders first, then by name ignoring case. Only the page's
- * entries are stat'ed, and nothing below the folder is read.
+ * One page of a folder inside a workspace or mirror: folders first, then by name ignoring case.
+ * Only the page's entries are stat'ed, and nothing below the folder is read.
  */
 export async function listFiles(
-  workspacePath: string,
+  folder: string,
+  kind: FolderKind,
   input?: string,
   page: { offset?: number; limit?: number } = {},
 ): Promise<FilePage> {
-  const { base, target } = await insideWorkspace(workspacePath, input);
+  const { base, target } = await insideFolder(folder, kind, input);
   if (!(await stat(target)).isDirectory())
     throw new WorkspaceFilesError("NOT_A_DIRECTORY", `'${input}' is not a folder.`, {
-      workspacePath: base,
+      folder: base,
       path: input,
     });
 

@@ -11,6 +11,7 @@ export const CAPABILITIES_SCHEMA_VERSION = 1;
  */
 export const FEATURES = [
   "launchers",
+  "mirror-files",
   "mirror-ls-no-state",
   "retryable-errors",
   "snapshot",

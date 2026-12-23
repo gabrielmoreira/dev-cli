@@ -116,7 +116,7 @@ describe("dev ws files", () => {
 
     expect(exitCode).toBe(2);
     expect(data).toBeUndefined();
-    expect(JSON.parse(stderr).error.code).toBe("PATH_OUTSIDE_WORKSPACE");
+    expect(JSON.parse(stderr).error.code).toBe("PATH_OUTSIDE_FOLDER");
   });
 
   it.each([

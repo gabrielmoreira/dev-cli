@@ -102,6 +102,9 @@ const commands: string[][] = [
   ["ws", "status", "alpha", "--offline"],
   ["capabilities"],
   ["snapshot"],
+  ["ws", "files", "alpha"],
+  ["ws", "show", "alpha"],
+  ["mirror", "files", "core"],
 ];
 
 it.each(commands.map((args) => [args.join(" "), args] as const))(
@@ -113,3 +116,21 @@ it.each(commands.map((args) => [args.join(" "), args] as const))(
     expect(shape(JSON.parse(result.stdout))).toMatchSnapshot();
   },
 );
+
+it("names a mirror that does not exist", async () => {
+  const proc = Bun.spawn(
+    ["bun", "run", cliPath, "mirror", "files", "ghost", "--root", root, "--json"],
+    {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+
+  expect(exitCode).toBe(1);
+  expect(JSON.parse(stderr).error).toMatchObject({
+    code: "MIRROR_NOT_FOUND",
+    candidates: ["core"],
+  });
+});

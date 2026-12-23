@@ -2515,10 +2515,15 @@ export const wsFilesCommand = defineCommand({
     });
 
     try {
-      const page = await listFiles(existingWorkspacePath(config, workspace.value), args.path, {
-        offset: Number(args.offset) || 0,
-        limit: Number(args.limit) || undefined,
-      });
+      const page = await listFiles(
+        existingWorkspacePath(config, workspace.value),
+        "workspace",
+        args.path,
+        {
+          offset: Number(args.offset) || 0,
+          limit: Number(args.limit) || undefined,
+        },
+      );
       ui.result({
         data: { workspace: workspace.value, ...page },
         json: args.json,

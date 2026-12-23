@@ -11,6 +11,7 @@ import { resolveRepositoryInput } from "./repository-input.ts";
 import { resolveMirrorSourceInput } from "./mirror-input.ts";
 import { hasExplicitSubcommand, runNestedCommand } from "./run.ts";
 import { reportError } from "./errors.ts";
+import { listFiles } from "../workspaceFiles.ts";
 function reportMirrorError(
   error: unknown,
   config: ReturnType<typeof getActiveConfig>,
@@ -564,6 +565,60 @@ export const mirrorPickCommand = defineCommand({
   },
 });
 
+export const mirrorFilesCommand = defineCommand({
+  meta: {
+    name: "files",
+    description: "List one folder of a mirror, a page at a time, for tools that browse it",
+  },
+  args: {
+    mirror: {
+      type: "positional",
+      description: "Mirror name, as dev mirror ls shows it",
+      required: true,
+    },
+    path: {
+      type: "positional",
+      description:
+        "Folder inside the mirror, relative to it or absolute; the mirror folder by default",
+      required: false,
+    },
+    offset: { type: "string", description: "First entry to list (0-based)", default: "0" },
+    limit: { type: "string", description: "Entries per page, 1 to 500", default: "100" },
+    root: { type: "string", description: "Explicit dev root directory" },
+    json: { type: "boolean", description: "Output in structured JSON format" },
+  },
+  async run({ args }) {
+    const config = getActiveConfig(args.root);
+    try {
+      const path = await mirror.findPath({
+        root: config.root,
+        canonicalPrefix: config.canonicalPrefix,
+        name: args.mirror,
+      });
+      const page = await listFiles(path, "mirror", args.path, {
+        offset: Number(args.offset) || 0,
+        limit: Number(args.limit) || undefined,
+      });
+      ui.result({
+        data: { mirror: args.mirror, ...page },
+        json: args.json,
+        text: () =>
+          [
+            ...page.entries.map((entry) => `${entry.name}${entry.directory ? "/" : ""}`),
+            ...(page.offset + page.entries.length < page.total
+              ? [
+                  `… ${page.total - page.offset - page.entries.length} more; --offset ${page.offset + page.limit}`,
+                ]
+              : []),
+          ].join("\n"),
+      });
+      return 0;
+    } catch (error) {
+      return reportMirrorError(error, config, args.json);
+    }
+  },
+});
+
 export const mirrorCommand = defineCommand({
   meta: {
     name: "mirror",
@@ -578,6 +633,7 @@ export const mirrorCommand = defineCommand({
     track: mirrorTrackCommand,
     untrack: mirrorUntrackCommand,
     pick: mirrorPickCommand,
+    files: mirrorFilesCommand,
   },
   async run({ rawArgs }) {
     if (await hasExplicitSubcommand(mirrorCommand, rawArgs)) return;

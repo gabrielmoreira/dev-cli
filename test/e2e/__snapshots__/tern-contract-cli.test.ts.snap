@@ -204,3 +204,51 @@ exports[`dev snapshot --json prints one JSON document in the shape the plugin re
   ],
 }
 `;
+
+exports[`dev ws files alpha --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "entries": [
+    {
+      "directory": "boolean",
+      "modifiedAt": "number",
+      "name": "string",
+      "path": "string",
+    },
+  ],
+  "limit": "number",
+  "offset": "number",
+  "path": "string",
+  "relativePath": "string",
+  "total": "number",
+  "workspace": "string",
+}
+`;
+
+exports[`dev ws show alpha --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "body": "string",
+  "description": "string",
+  "modifiedAt": "number",
+  "path": "string",
+  "workspace": "string",
+}
+`;
+
+exports[`dev mirror files core --json prints one JSON document in the shape the plugin reads 1`] = `
+{
+  "entries": [
+    {
+      "directory": "boolean",
+      "modifiedAt": "number",
+      "name": "string",
+      "path": "string",
+    },
+  ],
+  "limit": "number",
+  "mirror": "string",
+  "offset": "number",
+  "path": "string",
+  "relativePath": "string",
+  "total": "number",
+}
+`;
