@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../src/cli";
+import { HOST_CONCURRENCY } from "../../src/host-limit";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -25,7 +26,7 @@ describe("sync inventory provider concurrency", () => {
       [
         "version: 1",
         "providers:",
-        ...Array.from({ length: 6 }, (_, index) => [
+        ...Array.from({ length: HOST_CONCURRENCY + 4 }, (_, index) => [
           `  - id: ado-${index}`,
           "    type: azure_devops",
           `    organization: org-${index}`,
@@ -47,14 +48,14 @@ describe("sync inventory provider concurrency", () => {
 
   test("runs providers concurrently without exceeding the per-host limit", async () => {
     const gate = deferred();
-    const fiveRequestsStarted = deferred();
+    const limitReached = deferred();
     let active = 0;
     let peak = 0;
 
     const fetchStub = async () => {
       active += 1;
       peak = Math.max(peak, active);
-      if (peak === 5) fiveRequestsStarted.resolve();
+      if (peak === HOST_CONCURRENCY) limitReached.resolve();
       await gate.promise;
       active -= 1;
       return Response.json({ value: [], count: 0 });
@@ -69,10 +70,10 @@ describe("sync inventory provider concurrency", () => {
       isTTY: false,
     });
 
-    await Promise.race([fiveRequestsStarted.promise, Bun.sleep(500)]);
+    await Promise.race([limitReached.promise, Bun.sleep(500)]);
     gate.resolve();
 
     expect(await running).toBe(0);
-    expect(peak).toBe(5);
+    expect(peak).toBe(HOST_CONCURRENCY);
   });
 });

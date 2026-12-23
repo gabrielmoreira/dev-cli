@@ -189,6 +189,8 @@ function describeMirrorSkip(reason: string | undefined): string {
   if (reason === "DIVERGED") return "local and remote history diverged";
   if (reason === "AHEAD_COMMITS") return "local commits the remote does not have";
   if (reason === "DIRTY_WORKTREE") return "uncommitted changes";
+  if (reason?.startsWith("INSPECT_FAILED: "))
+    return `could not read its state: ${decisiveLine(reason.slice(16))}`;
   if (reason?.startsWith("STASH_FAILED: "))
     return `could not stash local edits: ${decisiveLine(reason.slice(14))}`;
   if (reason?.startsWith("FAST_FORWARD_FAILED: "))

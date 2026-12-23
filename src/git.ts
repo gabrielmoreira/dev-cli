@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import { canonicalAdminRepoPath, gitPoolPath, reposDir, workspaceAdminRepoPath } from "./paths.ts";
+import { canonicalAdminRepoPath, gitPoolPath, workspaceAdminRepoPath } from "./paths.ts";
 import { withHostLimit } from "./host-limit.ts";
 import { killProcessTree } from "./shell.ts";
 
@@ -305,6 +305,7 @@ export interface EnsureMirrorOptions {
   root: string;
   source: string;
   extraHeader?: string;
+  timeoutMs?: number;
 }
 
 export interface EnsureMirrorResult {
@@ -313,35 +314,67 @@ export interface EnsureMirrorResult {
   created: boolean;
 }
 
+async function requireGit(
+  args: string[],
+  message: string,
+  options: { source?: string; timeoutMs?: number } = {},
+): Promise<void> {
+  const res = await runGit(args, options);
+  if (res.exitCode !== 0) {
+    throw new GitError(classifyGitError(res.stderr), message, { args, stderr: res.stderr });
+  }
+}
+
+/**
+ * Creates the repository `path` unless it exists. It is built beside its final place and moved there
+ * when complete, so an interrupted run never leaves something that looks ready. Others asking for it
+ * meanwhile, in this or another dev, wait; false means one of them, or an earlier run, made it.
+ */
+async function createRepoOnce(
+  path: string,
+  create: (partialPath: string) => Promise<void>,
+): Promise<boolean> {
+  if (fs.exists(path)) return false;
+  await fs.ensureDir(dirname(path));
+  return await fs.withFileLock(
+    path,
+    async () => {
+      if (fs.exists(path)) return false;
+      // The lock is ours, so whoever left this here is gone.
+      const partialPath = `${path}.partial`;
+      await fs.removeDir(partialPath);
+      try {
+        await create(partialPath);
+        await fs.moveDir(partialPath, path);
+      } catch (error) {
+        await fs.removeDir(partialPath).catch(() => {});
+        throw error;
+      }
+      return true;
+    },
+    { timeoutMs: GIT_REMOTE_DEADLINE_MS },
+  );
+}
+
 export async function ensureMirror(options: EnsureMirrorOptions): Promise<EnsureMirrorResult> {
   const sourceKey = normalizeSourceKey(options.source);
   const mirrorPath = gitPoolPath({ root: options.root, source: options.source });
 
-  if (fs.exists(mirrorPath)) {
-    return { sourceKey, mirrorPath, created: false };
-  }
-
-  await fs.ensureDir(join(mirrorPath, ".."));
-
-  const cloneArgs: string[] = [];
-  if (options.extraHeader) {
-    cloneArgs.push("-c", options.extraHeader);
-  }
-  cloneArgs.push("clone", "--mirror", options.source, mirrorPath);
-
-  const res = await runGit(cloneArgs, { source: options.source });
-  if (res.exitCode !== 0) {
-    throw new GitError(classifyGitError(res.stderr), "Git mirror clone failed.", {
-      args: cloneArgs,
-      stderr: res.stderr,
+  const created = await createRepoOnce(mirrorPath, async (path) => {
+    const cloneArgs: string[] = [];
+    if (options.extraHeader) {
+      cloneArgs.push("-c", options.extraHeader);
+    }
+    // Other repositories borrow objects from this one, so git must never prune it.
+    cloneArgs.push("clone", "--mirror", "-c", "gc.auto=0", "-c", "gc.pruneExpire=never");
+    cloneArgs.push(options.source, path);
+    await requireGit(cloneArgs, "Git mirror clone failed.", {
+      source: options.source,
+      timeoutMs: options.timeoutMs,
     });
-  }
+  });
 
-  // Configure gc invariants
-  await runGit(["-C", mirrorPath, "config", "gc.auto", "0"]);
-  await runGit(["-C", mirrorPath, "config", "gc.pruneExpire", "never"]);
-
-  return { sourceKey, mirrorPath, created: true };
+  return { sourceKey, mirrorPath, created };
 }
 
 export interface FetchMirrorOptions {
@@ -364,43 +397,59 @@ export function fetchMirror(options: FetchMirrorOptions): Promise<void> {
 }
 
 async function fetchMirrorNow(options: FetchMirrorOptions): Promise<void> {
-  const origin = await runGit(["-C", options.mirrorPath, "remote", "get-url", "origin"]);
-  const source = origin.exitCode === 0 ? origin.stdout.trim() : undefined;
+  const source = await originUrl(options.mirrorPath);
   const extraHeader = source ? await options.resolveExtraHeader?.(source) : undefined;
   const args = ["-C", options.mirrorPath];
   if (extraHeader) {
     args.push("-c", extraHeader);
   }
   args.push("fetch", "--prune", "origin");
+  await requireGit(args, "Git mirror fetch failed.", { source });
+}
 
-  const res = await runGit(args, { source });
-  if (res.exitCode !== 0) {
-    throw new GitError(classifyGitError(res.stderr), "Git mirror fetch failed.", {
-      args,
-      stderr: res.stderr,
-    });
+/** Brings the refs of an admin repository up to date with the pool it borrows from. */
+export async function fetchAdminRepo(adminRepoPath: string, mirrorPath: string): Promise<void> {
+  const heads = "+refs/heads/*:refs/remotes/origin/*";
+  const args = ["-C", adminRepoPath, "fetch", mirrorPath, heads, "+refs/tags/*:refs/tags/*"];
+  const message = "Git admin fetch failed.";
+  try {
+    await requireGit(args, message);
+  } catch (error) {
+    if (!(error instanceof GitError) || error.code === "TIMEOUT") throw error;
+    // A branch deleted upstream blocks a new one below its name (`a`, then `a/b`). Only remote
+    // branches are pruned: a tag missing from the pool may be the user's own.
+    await requireGit(["-C", adminRepoPath, "fetch", "--prune", mirrorPath, heads], message);
+    await requireGit(args, message);
   }
 }
 
-export async function fetchAdminRepo(adminRepoPath: string, mirrorPath?: string): Promise<void> {
-  const args = ["-C", adminRepoPath, "fetch"];
-  if (mirrorPath) {
-    args.push(mirrorPath, "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*");
-  } else {
-    args.push("--prune", "origin");
-  }
-  const origin = mirrorPath
-    ? undefined
-    : await runGit(["-C", adminRepoPath, "remote", "get-url", "origin"]);
-  const res = await runGit(args, {
-    source: mirrorPath ?? (origin?.exitCode === 0 ? origin.stdout : undefined),
+/**
+ * Creates an admin repository: refs and worktree metadata over the objects of the central pool
+ * (.dev/git), which `--reference` borrows. The CLI never gc-prunes pools, keeping them valid.
+ */
+async function createAdminRepo(options: {
+  root: string;
+  adminRepoPath: string;
+  canonicalUrl: string;
+  mirrorPath: string;
+}): Promise<boolean> {
+  return await createRepoOnce(options.adminRepoPath, async (path) => {
+    const cloneArgs = [
+      "clone",
+      "--bare",
+      "--reference",
+      options.mirrorPath,
+      "-c",
+      "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*",
+      options.mirrorPath,
+      path,
+    ];
+    await requireGit(cloneArgs, "Git admin clone failed.");
+    await requireGit(
+      ["-C", path, "remote", "set-url", "origin", options.canonicalUrl],
+      "Git admin setup failed.",
+    );
   });
-  if (res.exitCode !== 0) {
-    throw new GitError(classifyGitError(res.stderr), "Git admin fetch failed.", {
-      args,
-      stderr: res.stderr,
-    });
-  }
 }
 
 export interface EnsureWorkspaceRepoOptions {
@@ -425,49 +474,8 @@ export async function ensureWorkspaceRepo(
     sourceKey: options.sourceKey,
   });
 
-  if (fs.exists(adminRepoPath)) {
-    return { adminRepoPath, created: false };
-  }
-
-  await fs.ensureDir(reposDir({ root: options.root }));
-
-  // Objects stay in the central pool (.dev/git): local clone hardlinks
-  // them instead of copying, so this admin bare holds refs and worktree
-  // metadata only. The CLI never gc-prunes mirrors, keeping the links valid.
-  const cloneArgs = [
-    "clone",
-    "--bare",
-    "--reference",
-    options.mirrorPath,
-    options.mirrorPath,
-    adminRepoPath,
-  ];
-  const cloneRes = await runGit(cloneArgs);
-
-  if (cloneRes.exitCode !== 0) {
-    throw new GitError(classifyGitError(cloneRes.stderr), "Git workspace admin clone failed.", {
-      args: cloneArgs,
-      stderr: cloneRes.stderr,
-    });
-  }
-
-  await runGit(["-C", adminRepoPath, "remote", "set-url", "origin", options.canonicalUrl]);
-  await runGit([
-    "-C",
-    adminRepoPath,
-    "config",
-    "remote.origin.fetch",
-    "+refs/heads/*:refs/remotes/origin/*",
-  ]);
-  await runGit([
-    "-C",
-    adminRepoPath,
-    "fetch",
-    options.mirrorPath,
-    "+refs/heads/*:refs/remotes/origin/*",
-  ]);
-
-  return { adminRepoPath, created: true };
+  const created = await createAdminRepo({ ...options, adminRepoPath });
+  return { adminRepoPath, created };
 }
 
 export interface AdoptWorktreeOptions {
@@ -766,11 +774,14 @@ export async function worktreeAdminRepoPath(worktreePath: string): Promise<strin
  * bare admin repo: .git file -> admin gitdir -> remote.origin.url. */
 export async function worktreeOriginUrl(worktreePath: string): Promise<string | undefined> {
   const adminRepoPath = await worktreeAdminRepoPath(worktreePath);
-  if (!adminRepoPath) return undefined;
-  const configPath = join(adminRepoPath, "config");
+  return adminRepoPath ? await originUrl(adminRepoPath) : undefined;
+}
+
+async function originUrl(repoPath: string): Promise<string | undefined> {
+  const configPath = join(repoPath, "config");
   const fromFile = fs.exists(configPath) ? readOriginUrl(await fs.readText(configPath)) : undefined;
   if (fromFile !== undefined) return fromFile ?? undefined;
-  const res = await runGit(["-C", adminRepoPath, "config", "--get", "remote.origin.url"]);
+  const res = await runGit(["-C", repoPath, "config", "--get", "remote.origin.url"]);
   const url = res.stdout.trim();
   return url || undefined;
 }
@@ -1094,48 +1105,9 @@ export async function ensureCanonicalRepo(
     root: options.root,
     sourceKey: options.sourceKey,
   });
-  if (fs.exists(adminRepoPath)) {
-    await installCanonicalCommitGuard(adminRepoPath);
-    return { adminRepoPath, created: false };
-  }
-
-  await fs.ensureDir(reposDir({ root: options.root }));
-
-  const cloneArgs = [
-    "clone",
-    "--bare",
-    "--reference",
-    options.mirrorPath,
-    options.mirrorPath,
-    adminRepoPath,
-  ];
-  const cloneRes = await runGit(cloneArgs);
-
-  if (cloneRes.exitCode !== 0) {
-    throw new GitError(classifyGitError(cloneRes.stderr), "Git canonical admin clone failed.", {
-      args: cloneArgs,
-      stderr: cloneRes.stderr,
-    });
-  }
-
-  await runGit(["-C", adminRepoPath, "remote", "set-url", "origin", options.canonicalUrl]);
-  await runGit([
-    "-C",
-    adminRepoPath,
-    "config",
-    "remote.origin.fetch",
-    "+refs/heads/*:refs/remotes/origin/*",
-  ]);
-  await runGit([
-    "-C",
-    adminRepoPath,
-    "fetch",
-    options.mirrorPath,
-    "+refs/heads/*:refs/remotes/origin/*",
-  ]);
+  const created = await createAdminRepo({ ...options, adminRepoPath });
   await installCanonicalCommitGuard(adminRepoPath);
-
-  return { adminRepoPath, created: true };
+  return { adminRepoPath, created };
 }
 
 export interface AddCanonicalWorktreeOptions {

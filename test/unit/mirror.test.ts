@@ -267,3 +267,113 @@ describe("mirror sync nested failure codes", () => {
     ]);
   });
 });
+
+describe("mirror sync work", () => {
+  const observedAt = (path: string, changes: Partial<ObservedWorktree> = {}): ObservedWorktree => ({
+    path,
+    exists: true,
+    isGitWorktree: true,
+    currentRevision: { branch: "main" },
+    isDirty: false,
+    modifiedFiles: 0,
+    untrackedFiles: 0,
+    aheadCount: 0,
+    behindCount: 0,
+    ...changes,
+  });
+
+  it("inspects a checkout again only after stashing its edits", async () => {
+    const inspected: string[] = [];
+    const deps = {
+      fs: { ...defaultDeps.fs, findGitWorktrees: async () => ["clean", "behind", "edited"] },
+      git: {
+        ...defaultDeps.git,
+        worktreeAdminRepoPath: async () => undefined,
+        installCanonicalCommitGuardForWorktree: async () => {},
+        inspectWorktree: async (path: string) => {
+          inspected.push(path);
+          const dirty = path === "edited" && inspected.filter((item) => item === path).length === 1;
+          return observedAt(path, { isDirty: dirty, behindCount: path === "clean" ? 0 : 1 });
+        },
+        stashWorktree: async () => ({ stashName: "s", stashSha: "1", changes: [] }),
+        fastForward: async () => {},
+        worktreeOriginUrl: async () => undefined,
+      },
+    };
+
+    const result = await sync({ root: "/fixture-root", offline: true }, deps);
+
+    expect(result.updated.map((item) => item.path)).toEqual(["behind", "edited"]);
+    expect(result.stashed.map((item) => item.path)).toEqual(["edited"]);
+    expect(inspected.sort()).toEqual(["behind", "clean", "edited", "edited"]);
+  });
+
+  it("reports a checkout it could not read and syncs the others", async () => {
+    const deps = {
+      fs: { ...defaultDeps.fs, findGitWorktrees: async () => ["stuck", "behind"] },
+      git: {
+        ...defaultDeps.git,
+        worktreeAdminRepoPath: async () => undefined,
+        installCanonicalCommitGuardForWorktree: async () => {},
+        inspectWorktree: async (path: string) => {
+          if (path === "stuck") throw new GitError("TIMEOUT", "Too slow", { args: [], stderr: "" });
+          return observedAt(path, { behindCount: 1 });
+        },
+        fastForward: async () => {},
+        worktreeOriginUrl: async () => undefined,
+      },
+    };
+
+    const result = await sync({ root: "/fixture-root", offline: true }, deps);
+
+    expect(result.updated.map((item) => item.path)).toEqual(["behind"]);
+    expect(result.skipped).toEqual([
+      {
+        path: "stuck",
+        branch: "unknown",
+        status: "skipped",
+        code: "TIMEOUT",
+        reason: "INSPECT_FAILED: Too slow",
+      },
+    ]);
+  });
+
+  it("updates a fetched repository without waiting for a slow one", async () => {
+    const events: string[] = [];
+    const slow = Promise.withResolvers<void>();
+    const deps = {
+      fs: {
+        ...defaultDeps.fs,
+        exists: () => true,
+        findGitWorktrees: async () => [],
+        findFiles: async () => ["/pool/slow.git/HEAD", "/pool/fast.git/HEAD"],
+        listDirs: async () => ["slow.git", "fast.git"],
+        readText: async (path: string) =>
+          path.includes("slow.git") ? "/pool/slow.git/objects\n" : "/pool/fast.git/objects\n",
+      },
+      git: {
+        ...defaultDeps.git,
+        fetchMirror: async ({ mirrorPath }: { mirrorPath: string }) => {
+          if (mirrorPath.includes("slow")) await slow.promise;
+          events.push(`fetched ${mirrorPath.includes("slow") ? "slow" : "fast"}`);
+        },
+        fetchAdminRepo: async (adminRepoPath: string) => {
+          const name = adminRepoPath.includes("slow") ? "slow" : "fast";
+          events.push(`admin ${name}`);
+          if (name === "fast") slow.resolve();
+        },
+      },
+    };
+
+    const run = sync({ root: "/fixture-root", refresh: true }, deps);
+    const outcome = await Promise.race([
+      run.then(() => "done"),
+      Bun.sleep(1_000).then(() => "stuck"),
+    ]);
+    slow.resolve();
+    await run;
+
+    expect(outcome).toBe("done");
+    expect(events).toEqual(["fetched fast", "admin fast", "fetched slow", "admin slow"]);
+  });
+});

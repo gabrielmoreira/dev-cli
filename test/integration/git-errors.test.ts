@@ -45,7 +45,7 @@ describe("Git error classification", () => {
       const missing = join(root, "missing.git");
       for (const operation of [
         () => git.fetchMirror({ mirrorPath: missing }),
-        () => git.fetchAdminRepo(missing),
+        () => git.fetchAdminRepo(missing, missing),
       ]) {
         const error = await failureFrom(operation());
         expect(error.code).toBe("NOT_FOUND");

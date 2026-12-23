@@ -223,7 +223,16 @@ export async function makeFileExecutable(path: string): Promise<void> {
 /** Moves a directory to a new location on the same volume. */
 export async function moveDir(from: string, to: string): Promise<void> {
   await mkdir(join(to, ".."), { recursive: true });
-  await rename(from, to);
+  for (let attempts = 10; ; attempts--) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      // On Windows a virus scanner may hold a file just written, for a moment.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempts <= 1 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      await Bun.sleep(100);
+    }
+  }
 }
 
 /** Deletes a file, tolerating missing targets. */

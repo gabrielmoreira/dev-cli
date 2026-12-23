@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pLimit, { type LimitFunction } from "p-limit";
 
-export const HOST_CONCURRENCY = 5;
+/**
+ * Connections open to one host. Eight fetch 24 GitHub repositories a third faster than five;
+ * an SSH server with default settings starts refusing at ten.
+ */
+export const HOST_CONCURRENCY = 8;
 
 const limits = new Map<string, LimitFunction>();
 const acquiredHosts = new AsyncLocalStorage<ReadonlySet<string>>();

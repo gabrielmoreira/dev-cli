@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { withHostLimit } from "../../src/host-limit";
+import { HOST_CONCURRENCY, withHostLimit } from "../../src/host-limit";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -14,10 +14,10 @@ describe("withHostLimit", () => {
     const allOuterOperationsStarted = deferred();
     let started = 0;
 
-    const operations = Array.from({ length: 5 }, () =>
+    const operations = Array.from({ length: HOST_CONCURRENCY }, () =>
       withHostLimit("https://example.com/outer", async () => {
         started += 1;
-        if (started === 5) allOuterOperationsStarted.resolve();
+        if (started === HOST_CONCURRENCY) allOuterOperationsStarted.resolve();
         await allOuterOperationsStarted.promise;
         return await withHostLimit("https://example.com/inner", async () => "done");
       }),
@@ -28,7 +28,7 @@ describe("withHostLimit", () => {
       Bun.sleep(500).then(() => "timed-out" as const),
     ]);
 
-    expect(result).toEqual(["done", "done", "done", "done", "done"]);
+    expect(result).toEqual(Array(HOST_CONCURRENCY).fill("done"));
   });
 
   test("shares a host limit between HTTPS and SSH Git URLs", async () => {
@@ -36,10 +36,10 @@ describe("withHostLimit", () => {
     const allHttpsOperationsStarted = deferred();
     let httpsStarted = 0;
 
-    const httpsOperations = Array.from({ length: 5 }, () =>
+    const httpsOperations = Array.from({ length: HOST_CONCURRENCY }, () =>
       withHostLimit("https://dev.azure.com/org/repo", async () => {
         httpsStarted += 1;
-        if (httpsStarted === 5) allHttpsOperationsStarted.resolve();
+        if (httpsStarted === HOST_CONCURRENCY) allHttpsOperationsStarted.resolve();
         await releaseHttpsOperations.promise;
       }),
     );

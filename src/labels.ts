@@ -1,6 +1,7 @@
 import * as configFile from "./config.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { normalizeSourceKey } from "./git.ts";
+import { HOST_CONCURRENCY } from "./host-limit.ts";
 import * as mirror from "./mirror.ts";
 import { describeFailure } from "./failures.ts";
 
@@ -481,33 +482,38 @@ export async function ensureLabelMirrors(
     onCreated?: (item: LabelMirrorsResult["created"][number]) => void;
   } = {},
 ): Promise<LabelMirrorsResult> {
-  const result: LabelMirrorsResult = { created: [], failures: [] };
-  for (const { source, labels } of sourcesToMirror(config)) {
-    try {
-      const ensured = await mirror.ensure({
-        root: config.root,
-        canonicalPrefix: config.canonicalPrefix,
-        source: source.url,
-        branch: source.branch,
-        pin: source.pin,
-        alias: source.path,
-        extraHeader: await options.resolveExtraHeader?.(source.url),
-      });
-      if (ensured.created) {
-        const item = { url: source.url, branch: ensured.branch, path: ensured.path, labels };
-        result.created.push(item);
-        options.onCreated?.(item);
+  const wanted = sourcesToMirror(config);
+  // Repositories are independent of each other; two checkouts of one share its pool and admin.
+  const repositories = Map.groupBy(wanted, ({ source }) => normalizeSourceKey(source.url));
+  const created = new Map<SourceDeclaration, LabelMirrorsResult["created"][number]>();
+  const failures = new Map<SourceDeclaration, LabelMirrorsResult["failures"][number]>();
+  await mirror.mapWithConcurrency([...repositories.values()], HOST_CONCURRENCY, async (group) => {
+    for (const { source, labels } of group) {
+      try {
+        const ensured = await mirror.ensure({
+          root: config.root,
+          canonicalPrefix: config.canonicalPrefix,
+          source: source.url,
+          branch: source.branch,
+          pin: source.pin,
+          alias: source.path,
+          extraHeader: await options.resolveExtraHeader?.(source.url),
+        });
+        if (ensured.created) {
+          const item = { url: source.url, branch: ensured.branch, path: ensured.path, labels };
+          created.set(source, item);
+          options.onCreated?.(item);
+        }
+      } catch (error) {
+        const failure = describeFailure(error);
+        const reason = failure.message.split(/\r?\n/)[0]!;
+        failures.set(source, { url: source.url, code: failure.code, reason });
       }
-    } catch (error) {
-      const failure = describeFailure(error);
-      result.failures.push({
-        url: source.url,
-        code: failure.code,
-        reason: failure.message.split(/\r?\n/)[0]!,
-      });
     }
-  }
-  return result;
+  });
+  const inOrder = <T>(items: Map<SourceDeclaration, T>) =>
+    wanted.flatMap(({ source }) => items.get(source) ?? []);
+  return { created: inOrder(created), failures: inOrder(failures) };
 }
 
 /** Every label in use, with the sources that carry it, sorted by name. Pure. */

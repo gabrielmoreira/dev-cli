@@ -264,4 +264,46 @@ describe("nested sync failure codes", () => {
       },
     ]);
   });
+
+  test("label mirrors clone side by side, one at a time per repository, in declared order", async () => {
+    const config = resolveConfig({ rootFlag: root, cwd: root, env: {} });
+    config.sources = [
+      { url: "https://example.org/a", branch: "main", labels: { "index:docs": {} } },
+      { url: "https://example.org/a.git", branch: "next", labels: { "index:docs": {} } },
+      { url: "https://example.org/b", labels: { "index:docs": {} } },
+    ];
+    const running = new Map<string, number>();
+    let peak = 0;
+    let sameRepository = 0;
+    restoreLater(
+      spyOn(mirror, "ensure").mockImplementation(async ({ source, branch }) => {
+        const key = source.replace(/\.git$/, "");
+        running.set(key, (running.get(key) ?? 0) + 1);
+        peak = Math.max(
+          peak,
+          [...running.values()].reduce((sum, count) => sum + count, 0),
+        );
+        sameRepository = Math.max(sameRepository, running.get(key)!);
+        await Bun.sleep(key.endsWith("a") ? 40 : 10);
+        running.set(key, running.get(key)! - 1);
+        return {
+          sourceKey: key,
+          canonicalUrl: source,
+          branch: branch ?? "main",
+          path: `${key}@${branch}`,
+          created: true,
+        };
+      }),
+    );
+
+    const result = await labels.ensureLabelMirrors(config);
+
+    expect(peak).toBe(2);
+    expect(sameRepository).toBe(1);
+    expect(result.created.map((item) => `${item.url}@${item.branch}`)).toEqual([
+      "https://example.org/a@main",
+      "https://example.org/a.git@next",
+      "https://example.org/b@main",
+    ]);
+  });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cpus } from "node:os";
 import pLimit from "p-limit";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import * as fs from "./fs.ts";
 import * as git from "./git.ts";
 export {
@@ -219,7 +219,7 @@ export async function ensure(
     alias: input.alias,
   });
 
-  if (deps.fs.exists(plan.absolutePath)) {
+  const existing = async () => {
     const observed = await deps.git.inspectWorktree(plan.absolutePath);
     if (!pinned && plan.isSibling) {
       assertMirrorBranch(plan.absolutePath, branch, observed.currentRevision.branch);
@@ -232,23 +232,40 @@ export async function ensure(
       commitSha: observed.currentRevision.commitSha,
       created: false,
     };
-  }
-
-  const revision: MountRevision = pinned ? pinToRevision(pinned) : { mode: "track", branch };
-  const { commitSha } = await deps.git.addWorktree({
-    adminRepoPath,
-    mountPath: plan.absolutePath,
-    revision,
-  });
-
-  return {
-    sourceKey,
-    canonicalUrl,
-    branch,
-    path: plan.absolutePath,
-    commitSha,
-    created: true,
   };
+  const revision: MountRevision = pinned ? pinToRevision(pinned) : { mode: "track", branch };
+  return await createCheckout(plan, existing, deps, async () => {
+    const { commitSha } = await deps.git.addWorktree({
+      adminRepoPath,
+      mountPath: plan.absolutePath,
+      revision,
+    });
+    return {
+      sourceKey,
+      canonicalUrl,
+      branch,
+      path: plan.absolutePath,
+      commitSha,
+      created: true,
+    };
+  });
+}
+
+/** Creates the planned checkout, or describes the one there, also when another dev is making it. */
+async function createCheckout<T>(
+  plan: CanonicalCheckoutPlan,
+  existing: () => Promise<T>,
+  deps: MirrorDeps,
+  create: () => Promise<T>,
+): Promise<T> {
+  if (deps.fs.exists(plan.absolutePath) && !deps.fs.exists(`${plan.adminRepoPath}.lock`)) {
+    return await existing();
+  }
+  return await deps.fs.withFileLock(
+    plan.adminRepoPath,
+    async () => (deps.fs.exists(plan.absolutePath) ? await existing() : await create()),
+    { timeoutMs: git.GIT_LOCAL_DEADLINE_MS },
+  );
 }
 
 export interface MirrorTrackInput {
@@ -316,24 +333,20 @@ export async function track(
     alias: input.alias,
   });
 
-  if (deps.fs.exists(plan.absolutePath)) {
+  const found = { sourceKey, branch: input.branch, path: plan.absolutePath };
+  const existing = async () => {
     const observed = await deps.git.inspectWorktree(plan.absolutePath);
     assertMirrorBranch(plan.absolutePath, input.branch, observed.currentRevision.branch);
-    return { sourceKey, branch: input.branch, path: plan.absolutePath, created: false };
-  }
-
-  await deps.git.addCanonicalWorktree({
-    adminRepoPath,
-    checkoutPath: plan.absolutePath,
-    branch: input.branch,
-  });
-
-  return {
-    sourceKey,
-    branch: input.branch,
-    path: plan.absolutePath,
-    created: true,
+    return { ...found, created: false };
   };
+  return await createCheckout(plan, existing, deps, async () => {
+    await deps.git.addCanonicalWorktree({
+      adminRepoPath,
+      checkoutPath: plan.absolutePath,
+      branch: input.branch,
+    });
+    return { ...found, created: true };
+  });
 }
 
 export interface MirrorUntrackInput {
@@ -564,6 +577,12 @@ export interface SyncTrace {
 }
 
 /** The line of a git error that names the problem, without the clone chatter. */
+/** Git writes paths with forward slashes, and Windows ignores their case. */
+function comparablePath(path: string): string {
+  const plain = resolve(path).replaceAll("\\", "/");
+  return process.platform === "win32" ? plain.toLowerCase() : plain;
+}
+
 function firstLine(message: string): string {
   const lines = message
     .split(/\r?\n/)
@@ -671,28 +690,29 @@ export async function sync(
           .map((head) => dirname(head))
           .filter((path) => path.endsWith(".git"));
     // Each fetch waits for its host's slot (host-limit.ts), so all can start at once.
-    await Promise.all(
-      poolPaths.map(async (mirrorPath) => {
-        try {
-          await deps.git.fetchMirror({
-            mirrorPath,
-            resolveExtraHeader: input.resolveExtraHeader,
-          });
-        } catch (error) {
-          const failure = describeFailure(error);
-          refreshFailures.push({
-            path: mirrorPath,
-            code: failure.code,
-            reason: firstLine(failure.message),
-          });
-        }
-      }),
+    const poolFetches = new Map(
+      poolPaths.map((mirrorPath) => [comparablePath(mirrorPath), refreshPool(mirrorPath)]),
     );
+    async function refreshPool(mirrorPath: string): Promise<void> {
+      try {
+        await deps.git.fetchMirror({
+          mirrorPath,
+          resolveExtraHeader: input.resolveExtraHeader,
+        });
+      } catch (error) {
+        const failure = describeFailure(error);
+        refreshFailures.push({
+          path: mirrorPath,
+          code: failure.code,
+          reason: firstLine(failure.message),
+        });
+      }
+    }
     // Propagate pool refs into the canonical admin repos so their
     // origin/<branch> targets are fresh for fast-forward. Fetch from the
     // pool path (recorded in the admin's alternates by --reference), never
     // from origin: the admin's origin is the real remote and fetching it
-    // would trigger credential prompts.
+    // would trigger credential prompts. Each admin waits only for its own pool.
     const instancesDir = reposDir({ root: input.root });
     const adminRepoPaths = targetSourceKey
       ? [canonicalAdminRepoPath({ root: input.root, sourceKey: targetSourceKey })].filter((path) =>
@@ -702,8 +722,8 @@ export async function sync(
           .filter((name) => name.endsWith(".git"))
           .map((name) => join(instancesDir, name));
     // Local fetches from the pool: bounded by CPU, not by a host.
-    await mapWithConcurrency(adminRepoPaths, cpus().length, async (adminRepoPath) => {
-      if (!adminRepoPath.endsWith(".git")) return;
+    const localLimit = pLimit(cpus().length);
+    const propagate = async (adminRepoPath: string): Promise<void> => {
       // An admin without alternates does not borrow from the pool: nothing to propagate.
       const alternatesPath = join(adminRepoPath, "objects", "info", "alternates");
       if (!deps.fs.exists(alternatesPath)) return;
@@ -713,7 +733,9 @@ export async function sync(
         if (!poolObjects) return;
         const poolPath = dirname(poolObjects);
         if (!deps.fs.exists(poolPath)) return;
-        await deps.git.fetchAdminRepo(adminRepoPath, poolPath);
+        // A pool not found among the fetches (another spelling of its path) waits for them all.
+        await (poolFetches.get(comparablePath(poolPath)) ?? Promise.all(poolFetches.values()));
+        await localLimit(() => deps.git.fetchAdminRepo(adminRepoPath, poolPath));
       } catch (error) {
         const failure = describeFailure(error);
         refreshFailures.push({
@@ -722,31 +744,41 @@ export async function sync(
           reason: firstLine(failure.message),
         });
       }
-    });
+    };
+    await Promise.all([...poolFetches.values(), ...adminRepoPaths.map(propagate)]);
     stageMs.set("refresh", Date.now() - stageStart);
   }
 
   stageStart = Date.now();
   const stashed: MirrorStashResult[] = [];
-  const stashFailures = new Map<string, { branch: string; code: string; reason: string }>();
+  const failures = new Map<string, { branch: string; code: string; reason: string }>();
   // Guards and stashes write to an admin two checkouts may share: one at a time.
   // Inspecting is read-only, so it runs in parallel.
   for (const wtPath of worktreePaths) await deps.git.installCanonicalCommitGuardForWorktree(wtPath);
-  const inspected = await mapWithConcurrency(worktreePaths, cpus().length, async (wtPath) => ({
-    wtPath,
-    observed: await deps.git.inspectWorktree(wtPath),
-  }));
-  for (const { wtPath, observed } of inspected) {
-    if (!observed.isDirty) continue;
+  const inspected = new Map<string, git.ObservedWorktree>();
+  const inspect = async (wtPath: string): Promise<void> => {
+    try {
+      inspected.set(wtPath, await deps.git.inspectWorktree(wtPath));
+    } catch (error) {
+      const failure = describeFailure(error);
+      const reason = `INSPECT_FAILED: ${failure.message}`;
+      failures.set(wtPath, { branch: "unknown", code: failure.code, reason });
+    }
+  };
+  await mapWithConcurrency(worktreePaths, cpus().length, inspect);
+  for (const wtPath of worktreePaths) {
+    const observed = inspected.get(wtPath);
+    if (!observed?.isDirty) continue;
 
     const branch = observed.currentRevision.branch || "unknown";
     const stashName = `dev mirror sync ${new Date().toISOString()} ${basename(wtPath)} ${randomUUID()}`;
     try {
       const result = await deps.git.stashWorktree(wtPath, stashName);
       stashed.push({ path: wtPath, branch, ...result });
+      await inspect(wtPath);
     } catch (error) {
       const failure = describeFailure(error);
-      stashFailures.set(wtPath, {
+      failures.set(wtPath, {
         branch,
         code: failure.code,
         reason: `STASH_FAILED: ${failure.message}`,
@@ -762,20 +794,20 @@ export async function sync(
 
   const itemResults = await mapWithConcurrency(worktreePaths, concurrency, async (wtPath) => {
     const itemStart = Date.now();
-    const stashFailure = stashFailures.get(wtPath);
-    if (stashFailure) {
+    const known = failures.get(wtPath);
+    if (known) {
       return {
         item: {
           path: wtPath,
-          branch: stashFailure.branch,
+          branch: known.branch,
           status: "skipped" as const,
-          reason: stashFailure.reason,
-          code: stashFailure.code,
+          reason: known.reason,
+          code: known.code,
         },
         ms: Date.now() - itemStart,
       };
     }
-    const observed = await deps.git.inspectWorktree(wtPath);
+    const observed = inspected.get(wtPath)!;
     const branch = observed.currentRevision.branch || "unknown";
     const plan = planRepoSyncAction(observed);
 
