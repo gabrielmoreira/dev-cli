@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import * as fs from "./fs.ts";
 import * as git from "./git.ts";
 import {
@@ -1095,6 +1095,44 @@ export interface WorkspaceStatusInput {
   offline?: boolean;
   dryRun?: boolean;
   resolveExtraHeader?: (source: string) => Promise<string | undefined>;
+}
+
+export interface WorkspaceStatusAllResult {
+  /** By workspace name; a workspace that could not be read is in `errors` instead. */
+  status: Record<string, WorkspaceStatusResult>;
+  errors: Array<{ workspace: string; code: string; message: string }>;
+}
+
+/** Workspaces inspected at once; each one already inspects its mounts in parallel. */
+const STATUS_ALL_CONCURRENCY = 4;
+
+/** Every workspace's status in one call. One failing workspace never hides the others. */
+export async function statusAll(
+  input: Omit<WorkspaceStatusInput, "workspaceName">,
+  deps: WorkspaceDeps = defaultDeps,
+): Promise<WorkspaceStatusAllResult> {
+  const result: WorkspaceStatusAllResult = { status: {}, errors: [] };
+  const workspaces = await list(input, deps);
+  const settled = await mapWithConcurrency(workspaces, STATUS_ALL_CONCURRENCY, async (item) => {
+    if (item.error) return { item, error: item.error };
+    try {
+      return { item, value: await status({ ...input, workspaceName: basename(item.path) }, deps) };
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      return {
+        item,
+        error: {
+          code: typeof code === "string" ? code : "ERROR",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
+  });
+  for (const entry of [...settled].sort((a, b) => a.item.name.localeCompare(b.item.name))) {
+    if (entry.value) result.status[entry.item.name] = entry.value;
+    else if (entry.error) result.errors.push({ workspace: entry.item.name, ...entry.error });
+  }
+  return result;
 }
 
 export async function status(

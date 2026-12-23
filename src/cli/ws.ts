@@ -1246,11 +1246,13 @@ export const wsStatusCommand = defineCommand({
     },
     refresh: { type: "boolean", description: "Fetch latest remote refs before comparing" },
     offline: { type: "boolean", description: "Read strictly from local mirror without network" },
+    all: { type: "boolean", description: "Every workspace in one call, each with its own error" },
     root: { type: "string", description: "Explicit dev root directory" },
     json: { type: "boolean", description: "Output in structured JSON format" },
   },
   async run({ args }) {
     const config = getActiveConfig(args.root);
+    if (args.all) return await statusAllWorkspaces(args, config);
     const workspace = await resolveWorkspaceInput({
       value: resolveDualInput(args.workspace, args.ws, {
         command: "ws status",
@@ -1321,6 +1323,42 @@ export const wsStatusCommand = defineCommand({
     }
   },
 });
+
+async function statusAllWorkspaces(
+  args: { workspace?: string; ws?: string; refresh?: boolean; offline?: boolean; json?: boolean },
+  config: RuntimeConfig,
+): Promise<number> {
+  try {
+    if (args.workspace || args.ws) {
+      throw new ws.WorkspaceError(
+        "CONFLICTING_OPTIONS",
+        "--all reads every workspace; drop the workspace name, or drop --all.",
+      );
+    }
+    const result = await ws.statusAll({
+      root: config.root,
+      workspacePrefix: config.workspacePrefix,
+      refresh: args.refresh,
+      offline: args.offline,
+      resolveExtraHeader: (source) => resolveExtraHeader(config, source),
+    });
+    warnHealFailures(Object.values(result.status));
+    ui.result({
+      data: result,
+      json: args.json,
+      text: () => {
+        const lines = Object.entries(result.status).map(
+          ([name, status]) => `${status.isClean ? "○" : "⚠"} ${name}`,
+        );
+        for (const error of result.errors) lines.push(`✗ ${error.workspace}: ${error.message}`);
+        return lines.join("\n") || "No workspaces yet.";
+      },
+    });
+    return 0;
+  } catch (error) {
+    return reportWorkspaceError(error, config, args.json);
+  }
+}
 
 /** What a workspace sync takes; `dev sync` forwards them unchanged inside a workspace. */
 export const workspaceSyncOptions = {

@@ -188,7 +188,7 @@ List your workspaces
 
 Compare each mount with the plan in ws.md
 
-**Usage:** `dev status [workspace] [--ws <value>] [--refresh] [--offline] [--root <value>] [--json]`
+**Usage:** `dev status [workspace] [--ws <value>] [--refresh] [--offline] [--all] [--root <value>] [--json]`
 
 | Argument         | Type       | Description                                                                                 |
 | ---------------- | ---------- | ------------------------------------------------------------------------------------------- |
@@ -196,6 +196,7 @@ Compare each mount with the plan in ws.md
 | `--ws <value>`   | string     | Target workspace name; when the positional is also given, both must name the same workspace |
 | `--refresh`      | boolean    | Fetch latest remote refs before comparing                                                   |
 | `--offline`      | boolean    | Read strictly from local mirror without network                                             |
+| `--all`          | boolean    | Every workspace in one call, each with its own error                                        |
 | `--root <value>` | string     | Explicit dev root directory                                                                 |
 | `--json`         | boolean    | Output in structured JSON format                                                            |
 
@@ -391,7 +392,7 @@ Remove a remote provider from dev.yaml
 
 Manage task-oriented multi-repo workspaces
 
-**Usage:** `dev ws [workspace] [--ws <value>] [--refresh] [--offline] [--root <value>] [--json] <command>`
+**Usage:** `dev ws [workspace] [--ws <value>] [--refresh] [--offline] [--all] [--root <value>] [--json] <command>`
 
 | Argument         | Type       | Description                                                                                 |
 | ---------------- | ---------- | ------------------------------------------------------------------------------------------- |
@@ -399,6 +400,7 @@ Manage task-oriented multi-repo workspaces
 | `--ws <value>`   | string     | Target workspace name; when the positional is also given, both must name the same workspace |
 | `--refresh`      | boolean    | Fetch latest remote refs before comparing                                                   |
 | `--offline`      | boolean    | Read strictly from local mirror without network                                             |
+| `--all`          | boolean    | Every workspace in one call, each with its own error                                        |
 | `--root <value>` | string     | Explicit dev root directory                                                                 |
 | `--json`         | boolean    | Output in structured JSON format                                                            |
 
@@ -472,7 +474,7 @@ Mount a repository into the workspace
 
 Compare each mount with the plan in ws.md
 
-**Usage:** `dev ws status [workspace] [--ws <value>] [--refresh] [--offline] [--root <value>] [--json]`
+**Usage:** `dev ws status [workspace] [--ws <value>] [--refresh] [--offline] [--all] [--root <value>] [--json]`
 
 | Argument         | Type       | Description                                                                                 |
 | ---------------- | ---------- | ------------------------------------------------------------------------------------------- |
@@ -480,6 +482,7 @@ Compare each mount with the plan in ws.md
 | `--ws <value>`   | string     | Target workspace name; when the positional is also given, both must name the same workspace |
 | `--refresh`      | boolean    | Fetch latest remote refs before comparing                                                   |
 | `--offline`      | boolean    | Read strictly from local mirror without network                                             |
+| `--all`          | boolean    | Every workspace in one call, each with its own error                                        |
 | `--root <value>` | string     | Explicit dev root directory                                                                 |
 | `--json`         | boolean    | Output in structured JSON format                                                            |
 
