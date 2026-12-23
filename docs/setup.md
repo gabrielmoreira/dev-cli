@@ -111,6 +111,10 @@ Every repository is cloned once, as a bare mirror under `.dev/git/<host>/<owner>
 
 Prefer CLI sessions or environment variables. Do not commit tokens to `dev.yaml`. Run `dev doctor` to see which source was selected.
 
+The JSON report includes a `checks` array with one result for the root, each tool, and each configured provider. Each check has an ID, label, status (`ok`, `warning`, `error`, or `timeout`), and duration in milliseconds. A timed-out check includes safe guidance and does not remove results from other checks. Tool version checks stop after 3 seconds; each provider credential lookup stops after 8 seconds. Providers of the same type share one lookup, so two Azure DevOps providers start `az` once, and each keeps its own check. A lookup that times out never counts as configured, even if the command printed part of a token before the deadline. When the provider CLI is missing or not logged in, the check message says so; raw CLI output is never shown. JSON is still written to stdout when a required tool makes `dev doctor` exit 1.
+
+A timed-out command is reported as `timeout` and the diagnostic run finishes: on every platform the direct process is killed and its output readers close, so a launcher that exits while a child keeps its output open cannot hold the report. On POSIX the whole process group created for the timed command is killed with it. On Windows only the direct process is terminated, so a child it started can outlive the deadline and keep running unseen; no result claims otherwise. This is an accepted tradeoff. An earlier `taskkill /T` implementation was rejected because it could hang on a launcher such as `az.cmd`, which waits synchronously for the Python process it starts.
+
 Clone authentication is separate. Azure DevOps credentials can be sent as a temporary HTTP header; GitHub clones use your Git credential helper or SSH agent. If `git clone <repository-url>` works, `dev ws add` can use the same access. `--consent` permits repository hooks; it does not grant repository permissions.
 
 ## Several roots

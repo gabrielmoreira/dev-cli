@@ -4,11 +4,13 @@ import * as fs from "./fs.ts";
 import * as shell from "./shell.ts";
 import type { RuntimeConfig } from "./config.ts";
 import {
+  CredentialError,
   resolveAzureDevOpsCredential,
   resolveGitHubCredential,
   type AzureDevOpsCredential,
   type GitHubCredential,
 } from "./credentials.ts";
+import type { ShellExecResult } from "./shell.ts";
 
 export type HardwareProfile = "light" | "medium" | "heavy" | "workstation";
 
@@ -36,6 +38,14 @@ export interface ProviderDiagnostic {
   credentialSource?: string;
 }
 
+export interface DoctorCheck {
+  id: string;
+  label: string;
+  status: "ok" | "warning" | "error" | "timeout";
+  durationMs: number;
+  message?: string;
+}
+
 export interface DoctorReport {
   status: "healthy" | "warning" | "error";
   root: {
@@ -50,6 +60,7 @@ export interface DoctorReport {
     github: { configured: boolean; credentialSource?: string };
   };
   providerList: ProviderDiagnostic[];
+  checks: DoctorCheck[];
   messages: string[];
 }
 
@@ -137,6 +148,7 @@ export function buildDoctorReport(input: {
     github: { configured: boolean; credentialSource?: string };
   };
   providerList: ProviderDiagnostic[];
+  checks?: DoctorCheck[];
 }): DoctorReport {
   const messages: string[] = [];
   let hasRequiredToolMissing = false;
@@ -170,7 +182,8 @@ export function buildDoctorReport(input: {
   } else if (
     !input.root.exists ||
     !input.root.hasDevDir ||
-    input.providerList.some((provider) => !provider.configured)
+    input.providerList.some((provider) => !provider.configured) ||
+    input.checks?.some((check) => check.status === "timeout")
   ) {
     status = "warning";
   }
@@ -181,6 +194,7 @@ export function buildDoctorReport(input: {
     tools: input.tools,
     providers: input.providers,
     providerList: input.providerList,
+    checks: input.checks ?? [],
     messages,
   };
 }
@@ -225,6 +239,16 @@ export interface DoctorDeps {
   resolveGitHubCredential: typeof resolveGitHubCredential;
 }
 
+const TOOL_CHECK_TIMEOUT_MS = 3_000;
+const PROVIDER_CHECK_TIMEOUT_MS = 8_000;
+
+interface CredentialLookup {
+  credential?: AzureDevOpsCredential | GitHubCredential;
+  timedOut: boolean;
+  /** Safe, user-facing reason from a `CredentialError`; never raw CLI output. */
+  failure?: string;
+}
+
 const doctorDeps: DoctorDeps = {
   fs,
   shell,
@@ -236,92 +260,177 @@ export async function inspectEnvironment(
   config: RuntimeConfig,
   deps: DoctorDeps = doctorDeps,
 ): Promise<DoctorReport> {
+  const rootStartedAt = performance.now();
+  const rootExists = deps.fs.exists(config.root);
+  const devDirExists = deps.fs.exists(devDir({ root: config.root }));
+  const rootCheck: DoctorCheck = {
+    id: "root",
+    label: "Development root",
+    status: rootExists && devDirExists ? "ok" : "warning",
+    durationMs: Math.round(performance.now() - rootStartedAt),
+    ...(!rootExists
+      ? { message: `Root directory '${config.root}' does not exist.` }
+      : !devDirExists
+        ? { message: "Root metadata directory '.dev/' is missing." }
+        : {}),
+  };
+
   const checkTool = async (
     name: string,
     required: boolean,
     versionArgs: string[] = ["--version"],
-  ): Promise<ToolDiagnostic> => {
-    const res = await deps.shell.runCommand(name, versionArgs);
-    if (res.exitCode === 0) {
-      const version = res.stdout.split("\n")[0]?.trim();
-      return {
-        name,
-        required,
-        available: true,
-        version,
+  ): Promise<{ diagnostic: ToolDiagnostic; check: DoctorCheck }> => {
+    const startedAt = performance.now();
+    let result: ShellExecResult;
+    try {
+      result = await deps.shell.runCommand(name, versionArgs, {
+        timeoutMs: TOOL_CHECK_TIMEOUT_MS,
+      });
+    } catch (error) {
+      result = {
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error),
+        exitCode: 1,
       };
     }
+
+    const durationMs = Math.round(performance.now() - startedAt);
+    const timedOut = result.timedOut === true;
+    const available = result.exitCode === 0 && !timedOut;
+    const message = timedOut
+      ? `Timed out after ${TOOL_CHECK_TIMEOUT_MS} ms. Check that '${name}' responds to --version.`
+      : available
+        ? undefined
+        : result.stderr || `${name} executable not found in PATH`;
     return {
-      name,
-      required,
-      available: false,
-      message: res.stderr || `${name} executable not found in PATH`,
+      diagnostic: {
+        name,
+        required,
+        available,
+        ...(available ? { version: result.stdout.split("\n")[0]?.trim() } : {}),
+        ...(!available && message ? { message } : {}),
+      },
+      check: {
+        id: `tool:${name}`,
+        label: `${name} version`,
+        status: timedOut ? "timeout" : available ? "ok" : required ? "error" : "warning",
+        durationMs,
+        ...(message ? { message } : {}),
+      },
     };
   };
 
-  const tools: ToolDiagnostic[] = await Promise.all([
+  const toolResults = await Promise.all([
     checkTool("git", true),
     checkTool("bun", true),
     checkTool("mise", false),
     checkTool("gh", false),
     checkTool("az", false),
   ]);
+  const tools = toolResults.map((result) => result.diagnostic);
+  const toolChecks = toolResults.map((result) => result.check);
 
-  const rootExists = deps.fs.exists(config.root);
-  const devDirExists = deps.fs.exists(devDir({ root: config.root }));
-
-  const hasAdoProvider = config.providers.some((provider) => provider.type === "azure_devops");
-  const hasGitHubProvider = config.providers.some((provider) => provider.type === "github");
-  const [adoCredential, githubCredential] = await Promise.all([
-    hasAdoProvider
-      ? deps.resolveAzureDevOpsCredential(config).catch(() => undefined)
-      : Promise.resolve<AzureDevOpsCredential | undefined>(undefined),
-    hasGitHubProvider
-      ? deps.resolveGitHubCredential(config).catch(() => undefined)
-      : Promise.resolve<GitHubCredential | undefined>(undefined),
-  ]);
-
-  const providerList: ProviderDiagnostic[] = config.providers.map((p) => {
-    if (p.type === "azure_devops") {
-      return {
-        id: p.id,
-        type: "azure_devops" as const,
-        target: p.project ? `${p.organization}/${p.project}` : p.organization,
-        configured: Boolean(adoCredential),
-        credentialSource: adoCredential?.source,
+  // Credential resolution reads only the config, never the provider, so providers of one type
+  // share a single bounded lookup and each still reports its own id, target, and check.
+  const lookups = new Map<ProviderDiagnostic["type"], Promise<CredentialLookup>>();
+  const lookupCredential = (type: ProviderDiagnostic["type"]): Promise<CredentialLookup> => {
+    const existing = lookups.get(type);
+    if (existing) return existing;
+    const lookup = (async (): Promise<CredentialLookup> => {
+      let timedOut = false;
+      const runCommand: typeof shell.runCommand = async (command, args, options = {}) => {
+        const result = await deps.shell.runCommand(command, args, {
+          ...options,
+          timeoutMs: PROVIDER_CHECK_TIMEOUT_MS,
+        });
+        timedOut ||= result.timedOut === true;
+        return result;
       };
-    }
-    return {
-      id: p.id,
-      type: "github" as const,
-      target: p.owner,
-      configured: Boolean(githubCredential),
-      credentialSource: githubCredential?.source,
-    };
-  });
+      const credentialShell: typeof shell = { ...shell, runCommand };
+      try {
+        const credential =
+          type === "azure_devops"
+            ? await deps.resolveAzureDevOpsCredential(config, { shell: credentialShell })
+            : await deps.resolveGitHubCredential(config, { shell: credentialShell });
+        // Output from a command that hit its deadline can be a partial token.
+        return timedOut ? { timedOut } : { credential, timedOut };
+      } catch (error) {
+        // Only a CredentialError carries a message written to be shown; anything else may echo CLI output.
+        return {
+          timedOut,
+          ...(error instanceof CredentialError ? { failure: error.message } : {}),
+        };
+      }
+    })();
+    lookups.set(type, lookup);
+    return lookup;
+  };
 
-  // Flattened provider fields
-  const adoProvider = providerList.find((p) => p.type === "azure_devops");
-  const ghProvider = providerList.find((p) => p.type === "github");
+  const providerResults = await Promise.all(
+    config.providers.map(async (provider) => {
+      const startedAt = performance.now();
+      const lookup = await lookupCredential(provider.type);
+      const credential = lookup.credential;
+
+      const durationMs = Math.round(performance.now() - startedAt);
+      const diagnostic: ProviderDiagnostic =
+        provider.type === "azure_devops"
+          ? {
+              id: provider.id,
+              type: "azure_devops",
+              target: provider.project
+                ? `${provider.organization}/${provider.project}`
+                : provider.organization,
+              configured: Boolean(credential),
+              ...(credential ? { credentialSource: credential.source } : {}),
+            }
+          : {
+              id: provider.id,
+              type: "github",
+              target: provider.owner,
+              configured: Boolean(credential),
+              ...(credential ? { credentialSource: credential.source } : {}),
+            };
+      const message = lookup.timedOut
+        ? `Credential check timed out after ${PROVIDER_CHECK_TIMEOUT_MS} ms. Configure a token or verify the provider CLI responds.`
+        : diagnostic.configured
+          ? undefined
+          : [`Provider '${provider.id}' has no available credential.`, lookup.failure]
+              .filter(Boolean)
+              .join(" ");
+      return {
+        diagnostic,
+        check: {
+          id: `provider:${provider.id}`,
+          label: `${provider.id} credentials`,
+          status: lookup.timedOut ? "timeout" : diagnostic.configured ? "ok" : "warning",
+          durationMs,
+          ...(message ? { message } : {}),
+        } satisfies DoctorCheck,
+      };
+    }),
+  );
+
+  const providerList = providerResults.map((result) => result.diagnostic);
+  const providerChecks = providerResults.map((result) => result.check);
+  const adoProvider = providerList.find((provider) => provider.type === "azure_devops");
+  const ghProvider = providerList.find((provider) => provider.type === "github");
   const providers = {
     azureDevOps: {
       configured: adoProvider?.configured ?? Boolean(config.azureDevOps.organization),
-      credentialSource: adoProvider?.credentialSource,
+      ...(adoProvider?.credentialSource ? { credentialSource: adoProvider.credentialSource } : {}),
     },
     github: {
       configured: ghProvider?.configured ?? Boolean(config.github.owner),
-      credentialSource: ghProvider?.credentialSource,
+      ...(ghProvider?.credentialSource ? { credentialSource: ghProvider.credentialSource } : {}),
     },
   };
 
   return buildDoctorReport({
-    root: {
-      path: config.root,
-      exists: rootExists,
-      hasDevDir: devDirExists,
-    },
+    root: { path: config.root, exists: rootExists, hasDevDir: devDirExists },
     tools,
     providers,
     providerList,
+    checks: [rootCheck, ...toolChecks, ...providerChecks],
   });
 }

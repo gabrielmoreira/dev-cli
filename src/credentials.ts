@@ -1,4 +1,5 @@
 import * as shell from "./shell.ts";
+import type { ShellExecResult } from "./shell.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { redactCredentials } from "./git.ts";
 
@@ -35,6 +36,38 @@ export const defaultDeps: CredentialDeps = {
 
 let azureCliToken: ReturnType<CredentialDeps["shell"]["runCommand"]> | undefined;
 
+/**
+ * Builds the failure for a provider CLI that returned no usable token. A timed-out
+ * command is its own reason: its output can be a truncated token even when the
+ * launcher exited 0, so it is never accepted and never described as a logged-out CLI.
+ */
+function cliCredentialError(
+  command: "az" | "gh",
+  label: string,
+  signInHint: string,
+  result: ShellExecResult | undefined,
+): CredentialError {
+  const reason = result?.timedOut
+    ? "timed_out"
+    : result?.errorCode === "ENOENT"
+      ? "not_installed"
+      : "not_logged_in";
+  return new CredentialError(
+    "CREDENTIAL_NOT_AVAILABLE",
+    reason === "not_installed"
+      ? `${label} is not installed.`
+      : reason === "timed_out"
+        ? `${label} timed out before returning a token.`
+        : `${label} is not logged in. ${signInHint}`,
+    {
+      command,
+      reason,
+      stderr: redactCredentials(result?.stderr ?? ""),
+      ...(result?.errorCode ? { spawnCode: result.errorCode } : {}),
+    },
+  );
+}
+
 export async function resolveAzureDevOpsCredential(
   config: RuntimeConfig,
   deps: CredentialDeps = defaultDeps,
@@ -65,7 +98,7 @@ export async function resolveAzureDevOpsCredential(
         "tsv",
       ]);
     const res = await (deps === defaultDeps ? (azureCliToken ??= request()) : request());
-    if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+    if (res.exitCode === 0 && !res.timedOut && res.stdout.trim().length > 0) {
       return {
         kind: "bearer",
         token: res.stdout.trim(),
@@ -75,18 +108,11 @@ export async function resolveAzureDevOpsCredential(
     cliResult = res;
   } catch {}
 
-  const reason = cliResult?.errorCode === "ENOENT" ? "not_installed" : "not_logged_in";
-  throw new CredentialError(
-    "CREDENTIAL_NOT_AVAILABLE",
-    reason === "not_installed"
-      ? "Azure CLI is not installed."
-      : "Azure CLI is not logged in. Configure AZURE_DEVOPS_PAT or authenticate with az login.",
-    {
-      command: "az",
-      reason,
-      stderr: redactCredentials(cliResult?.stderr ?? ""),
-      ...(cliResult?.errorCode ? { spawnCode: cliResult.errorCode } : {}),
-    },
+  throw cliCredentialError(
+    "az",
+    "Azure CLI",
+    "Configure AZURE_DEVOPS_PAT or authenticate with az login.",
+    cliResult,
   );
 }
 
@@ -108,7 +134,7 @@ export async function resolveGitHubCredential(
   let cliResult: Awaited<ReturnType<CredentialDeps["shell"]["runCommand"]>> | undefined;
   try {
     const res = await deps.shell.runCommand("gh", ["auth", "token"]);
-    if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+    if (res.exitCode === 0 && !res.timedOut && res.stdout.trim().length > 0) {
       return {
         kind: "token",
         token: res.stdout.trim(),
@@ -118,18 +144,11 @@ export async function resolveGitHubCredential(
     cliResult = res;
   } catch {}
 
-  const reason = cliResult?.errorCode === "ENOENT" ? "not_installed" : "not_logged_in";
-  throw new CredentialError(
-    "CREDENTIAL_NOT_AVAILABLE",
-    reason === "not_installed"
-      ? "GitHub CLI is not installed."
-      : "GitHub CLI is not logged in. Configure GITHUB_TOKEN or authenticate with gh auth login.",
-    {
-      command: "gh",
-      reason,
-      stderr: redactCredentials(cliResult?.stderr ?? ""),
-      ...(cliResult?.errorCode ? { spawnCode: cliResult.errorCode } : {}),
-    },
+  throw cliCredentialError(
+    "gh",
+    "GitHub CLI",
+    "Configure GITHUB_TOKEN or authenticate with gh auth login.",
+    cliResult,
   );
 }
 

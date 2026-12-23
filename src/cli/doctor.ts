@@ -34,6 +34,13 @@ export const doctorCommand = defineCommand({
           out += `  - ${tool.name}: ${status}\n`;
         }
 
+        out += "\nChecks:\n";
+        for (const check of report.checks) {
+          out += `  - ${check.label}: ${check.status} (${check.durationMs} ms)`;
+          if (check.message) out += ` — ${check.message}`;
+          out += "\n";
+        }
+
         if (report.providerList.length === 0) {
           out += config.configPath
             ? `\nNo provider connected.\n${formatNextStep({ command: "dev provider add", why: "connect GitHub or Azure DevOps" })}\n`

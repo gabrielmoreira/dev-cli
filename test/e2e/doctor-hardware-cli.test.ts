@@ -1,16 +1,70 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fs from "../../src/fs.ts";
 
 describe("dev doctor & hardware CLI E2E (Phase 18)", () => {
   let tempRoot: string;
+  let toolsPath: string;
   const cliPath = join(process.cwd(), "src", "cli.ts");
+  const fakeTool = `import { appendFileSync } from "node:fs";
+const [name, ...args] = process.argv.slice(2);
+appendFileSync(process.env.DOCTOR_TOOL_CALLS!, \`\${name} \${args.join(" ")}\\n\`);
+console.log(\`\${name} version 1.0.0\`);
+`;
+
+  function doctorEnv(path = toolsPath) {
+    return {
+      ...process.env,
+      PATH: path,
+      Path: path,
+      DOCTOR_TOOL_CALLS: join(tempRoot, "tool-calls.log"),
+      AZURE_DEVOPS_PAT: "",
+      AZURE_DEVOPS_EXT_PAT: "",
+      GITHUB_TOKEN: "",
+      GH_TOKEN: "",
+    };
+  }
+
+  async function expectFakeToolsUsed() {
+    const calls = await readFile(join(tempRoot, "tool-calls.log"), "utf8");
+    expect(
+      ["git", "bun", "mise", "gh", "az"].every((name) => calls.includes(`${name} --version`)),
+    ).toBe(true);
+  }
+
+  async function clearFakeToolCalls() {
+    await Bun.write(join(tempRoot, "tool-calls.log"), "");
+  }
 
   beforeAll(async () => {
     tempRoot = await mkdtemp(join(tmpdir(), "dev-cli-e2e-doctor-root-"));
     await fs.ensureDir(join(tempRoot, ".dev"));
+    toolsPath = join(tempRoot, "tools");
+    await fs.ensureDir(toolsPath);
+    if (process.platform === "win32") {
+      await Bun.write(join(toolsPath, "fake-tool.ts"), fakeTool);
+      await Promise.all(
+        ["git", "bun", "mise", "gh", "az"].map((name) =>
+          Bun.write(
+            join(toolsPath, `${name}.cmd`),
+            `@echo off\r\n"${process.execPath}" "%~dp0fake-tool.ts" ${name} %*\r\n`,
+          ),
+        ),
+      );
+    } else {
+      await Promise.all(
+        ["git", "bun", "mise", "gh", "az"].map(async (name) => {
+          const path = join(toolsPath, name);
+          await Bun.write(
+            path,
+            `#!/bin/sh\nprintf '%s %s\\n' '${name}' "$*" >> "$DOCTOR_TOOL_CALLS"\nprintf '%s version 1.0.0\\n' '${name}'\n`,
+          );
+          await chmod(path, 0o755);
+        }),
+      );
+    }
   });
 
   afterAll(async () => {
@@ -20,12 +74,15 @@ describe("dev doctor & hardware CLI E2E (Phase 18)", () => {
   });
 
   it("dev doctor outputs human-readable diagnostic report", async () => {
-    const proc = Bun.spawn(["bun", "run", cliPath, "doctor", "--root", tempRoot], {
+    await clearFakeToolCalls();
+    const proc = Bun.spawn([process.execPath, "run", cliPath, "doctor", "--root", tempRoot], {
+      env: doctorEnv(),
       stdout: "pipe",
       stderr: "pipe",
     });
     const exitCode = await proc.exited;
     const stdout = await new Response(proc.stdout).text();
+    await expectFakeToolsUsed();
 
     expect(exitCode).toBe(0);
     expect(stdout).toContain("Diagnostic Report");
@@ -35,12 +92,18 @@ describe("dev doctor & hardware CLI E2E (Phase 18)", () => {
   });
 
   it("dev doctor --json outputs structured diagnostic JSON", async () => {
-    const proc = Bun.spawn(["bun", "run", cliPath, "doctor", "--root", tempRoot, "--json"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    await clearFakeToolCalls();
+    const proc = Bun.spawn(
+      [process.execPath, "run", cliPath, "doctor", "--root", tempRoot, "--json"],
+      {
+        env: doctorEnv(),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
     const exitCode = await proc.exited;
     const stdout = await new Response(proc.stdout).text();
+    await expectFakeToolsUsed();
 
     expect(exitCode).toBe(0);
     const parsed = JSON.parse(stdout);
@@ -57,7 +120,7 @@ describe("dev doctor & hardware CLI E2E (Phase 18)", () => {
     const noTools = join(tempRoot, "no-tools");
     await fs.ensureDir(noTools);
     const proc = Bun.spawn([process.execPath, cliPath, "doctor", "--root", tempRoot, "--json"], {
-      env: { ...process.env, PATH: noTools, Path: noTools },
+      env: doctorEnv(noTools),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -66,10 +129,12 @@ describe("dev doctor & hardware CLI E2E (Phase 18)", () => {
 
     expect(report.status).toBe("error");
     expect(exitCode).toBe(1);
+    expect(Array.isArray(report.checks)).toBe(true);
   });
 
   it("dev hardware outputs human-readable hardware profile and model recommendations", async () => {
-    const proc = Bun.spawn(["bun", "run", cliPath, "hardware"], {
+    const proc = Bun.spawn([process.execPath, "run", cliPath, "hardware"], {
+      env: doctorEnv(),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -86,7 +151,8 @@ describe("dev doctor & hardware CLI E2E (Phase 18)", () => {
   });
 
   it("dev hardware --json outputs structured hardware report JSON", async () => {
-    const proc = Bun.spawn(["bun", "run", cliPath, "hardware", "--json"], {
+    const proc = Bun.spawn([process.execPath, "run", cliPath, "hardware", "--json"], {
+      env: doctorEnv(),
       stdout: "pipe",
       stderr: "pipe",
     });

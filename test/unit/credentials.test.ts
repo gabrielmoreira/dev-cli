@@ -148,6 +148,38 @@ describe("Credential resolution unit tests (Phase 9)", () => {
     },
   );
 
+  it.each(cliProviders)(
+    "rejects a timed-out %s result even when it exited 0 with partial output",
+    async (command, resolve, label) => {
+      const error = await failureFrom(
+        resolve(baseConfig, {
+          shell: {
+            runCommand: async () => ({
+              stdout: "partial-token",
+              stderr: "",
+              exitCode: 0,
+              timedOut: true,
+            }),
+          } as unknown as typeof shell,
+        }),
+      );
+
+      expect(error).toBeInstanceOf(CredentialError);
+      expect(error.code).toBe("CREDENTIAL_NOT_AVAILABLE");
+      expect(error.message).toBe(`${label} timed out before returning a token.`);
+      expect((error as CredentialError).details).toEqual({
+        command,
+        reason: "timed_out",
+        stderr: "",
+      });
+      const surfaced = JSON.stringify({
+        message: error.message,
+        ...(error as CredentialError).details,
+      });
+      expect(surfaced).not.toContain("partial-token");
+    },
+  );
+
   describe("Azure DevOps credentials", () => {
     it("returns configured PAT from config without calling Azure CLI", async () => {
       const config = {
