@@ -81,9 +81,50 @@ export interface GitExecResult {
   exitCode: number;
 }
 
-/** A git command that talks to a remote (it names `source`) gets the longer deadline. */
-export const GIT_LOCAL_DEADLINE_MS = 2 * 60_000;
-export const GIT_REMOTE_DEADLINE_MS = 30 * 60_000;
+/**
+ * Deadlines sit inside the windows a caller such as the Tern plugin gives dev (60 s for a read,
+ * 15 min for slow work), so a stuck git ends with dev's error naming it, not the caller's bare timeout.
+ * A read gets the short one; a local change (checkout, worktree add on a large repository) and a
+ * command that talks to a remote (it names `source`) get the long ones.
+ */
+export const GIT_READ_DEADLINE_MS = 45_000;
+export const GIT_LOCAL_DEADLINE_MS = 10 * 60_000;
+export const GIT_REMOTE_DEADLINE_MS = 12 * 60_000;
+const GIT_READ_COMMANDS = new Set([
+  "branch",
+  "cat-file",
+  "config",
+  "describe",
+  "diff",
+  "for-each-ref",
+  "log",
+  "ls-files",
+  "merge-base",
+  "remote",
+  "rev-list",
+  "rev-parse",
+  "show",
+  "show-ref",
+  "status",
+  "symbolic-ref",
+]);
+
+/** git's subcommand, past global options such as `-C <dir>` and `-c <key=value>`. */
+function subcommandOf(args: string[]): string | undefined {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "-C" || arg === "-c") index++;
+    else if (!arg.startsWith("-")) return arg;
+  }
+  return undefined;
+}
+
+export function gitDeadlineMs(args: string[], source?: string | URL): number {
+  if (source) return GIT_REMOTE_DEADLINE_MS;
+  return GIT_READ_COMMANDS.has(subcommandOf(args) ?? "")
+    ? GIT_READ_DEADLINE_MS
+    : GIT_LOCAL_DEADLINE_MS;
+}
 const GIT_TIMEOUT_PREFIX = "dev: git did not finish within";
 
 export async function runGit(
@@ -95,8 +136,7 @@ export async function runGit(
     timeoutMs?: number;
   } = {},
 ): Promise<GitExecResult> {
-  const timeoutMs =
-    options.timeoutMs ?? (options.source ? GIT_REMOTE_DEADLINE_MS : GIT_LOCAL_DEADLINE_MS);
+  const timeoutMs = options.timeoutMs ?? gitDeadlineMs(args, options.source);
   const execute = async (): Promise<GitExecResult> => {
     // Not detached: Ctrl+C must still reach git, or a cancelled fetch keeps running and holds its locks.
     const proc = Bun.spawn(["git", ...args], {

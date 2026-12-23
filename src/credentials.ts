@@ -34,6 +34,9 @@ export const defaultDeps: CredentialDeps = {
   shell,
 };
 
+/** az and gh answer from a local login in seconds; past this they are stuck (a prompt, a broken install). */
+const CLI_TOKEN_DEADLINE_MS = 30_000;
+
 let azureCliToken: ReturnType<CredentialDeps["shell"]["runCommand"]> | undefined;
 
 /**
@@ -87,16 +90,20 @@ export async function resolveAzureDevOpsCredential(
   let cliResult: Awaited<ReturnType<CredentialDeps["shell"]["runCommand"]>> | undefined;
   try {
     const request = () =>
-      deps.shell.runCommand("az", [
-        "account",
-        "get-access-token",
-        "--resource",
-        "499b84ac-1321-427f-aa17-267ca6975798",
-        "--query",
-        "accessToken",
-        "-o",
-        "tsv",
-      ]);
+      deps.shell.runCommand(
+        "az",
+        [
+          "account",
+          "get-access-token",
+          "--resource",
+          "499b84ac-1321-427f-aa17-267ca6975798",
+          "--query",
+          "accessToken",
+          "-o",
+          "tsv",
+        ],
+        { timeoutMs: CLI_TOKEN_DEADLINE_MS },
+      );
     const res = await (deps === defaultDeps ? (azureCliToken ??= request()) : request());
     if (res.exitCode === 0 && !res.timedOut && res.stdout.trim().length > 0) {
       return {
@@ -133,7 +140,9 @@ export async function resolveGitHubCredential(
   // 2. GitHub CLI session fallback
   let cliResult: Awaited<ReturnType<CredentialDeps["shell"]["runCommand"]>> | undefined;
   try {
-    const res = await deps.shell.runCommand("gh", ["auth", "token"]);
+    const res = await deps.shell.runCommand("gh", ["auth", "token"], {
+      timeoutMs: CLI_TOKEN_DEADLINE_MS,
+    });
     if (res.exitCode === 0 && !res.timedOut && res.stdout.trim().length > 0) {
       return {
         kind: "token",
