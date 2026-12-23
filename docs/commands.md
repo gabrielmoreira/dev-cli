@@ -690,11 +690,12 @@ Mark a workspace as just used, for tools that open it themselves
 
 Keep reference copies of repositories for reading and search
 
-**Usage:** `dev mirror [--label <value>] [--root <value>] [--json] <command>`
+**Usage:** `dev mirror [--label <value>] [--no-state] [--root <value>] [--json] <command>`
 
 | Argument          | Type    | Description                                             |
 | ----------------- | ------- | ------------------------------------------------------- |
 | `--label <value>` | string  | Only show checkouts of repositories carrying this label |
+| `--no-state`      | boolean | Only name, path and URL, without running git            |
 | `--root <value>`  | string  | Explicit dev root directory                             |
 | `--json`          | boolean | Output in structured JSON format                        |
 
@@ -725,11 +726,12 @@ Copy a repository as a mirror for reading, search and agents
 
 List all mirrors in /mirrors (optionally filtered by label)
 
-**Usage:** `dev mirror list [--label <value>] [--root <value>] [--json]`
+**Usage:** `dev mirror list [--label <value>] [--no-state] [--root <value>] [--json]`
 
 | Argument          | Type    | Description                                             |
 | ----------------- | ------- | ------------------------------------------------------- |
 | `--label <value>` | string  | Only show checkouts of repositories carrying this label |
+| `--no-state`      | boolean | Only name, path and URL, without running git            |
 | `--root <value>`  | string  | Explicit dev root directory                             |
 | `--json`          | boolean | Output in structured JSON format                        |
 

@@ -418,6 +418,33 @@ export interface MirrorListItem {
   behind: number;
 }
 
+/** A mirror without its git state: what `mirror ls --no-state` shows. */
+export interface MirrorEntry {
+  name: string;
+  path: string;
+  sourceUrl?: string;
+}
+
+/** Name, path and URL of every mirror, read from files only, so a list can be drawn at once. */
+export async function listEntries(
+  input: { root: string; canonicalPrefix?: string },
+  deps: MirrorDeps = defaultDeps,
+): Promise<MirrorEntry[]> {
+  const checkoutsPath = checkoutsDir({
+    root: input.root,
+    canonicalPrefix: input.canonicalPrefix,
+  });
+  const worktreePaths = await findRepoWorktrees(checkoutsPath, deps);
+  const items = await Promise.all(
+    worktreePaths.map(async (wtPath) => ({
+      name: basename(wtPath),
+      path: wtPath,
+      sourceUrl: await deps.git.worktreeOriginUrl(wtPath),
+    })),
+  );
+  return items.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function findRepoWorktrees(
   dir: string,
   deps: MirrorDeps = defaultDeps,

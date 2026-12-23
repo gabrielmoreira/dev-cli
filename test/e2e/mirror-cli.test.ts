@@ -73,6 +73,18 @@ describe("dev mirror CLI E2E (Phase 8)", () => {
     expect(listJson[0].branch).toBe("main");
     expect("readOnly" in listJson[0]).toBe(false);
 
+    // 2b. without git state: the same mirrors, read from files only
+    const entriesProc = Bun.spawn(
+      ["bun", "run", cliPath, "mirror", "list", "--no-state", "--root", tempRoot, "--json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await entriesProc.exited).toBe(0);
+    const { name, path, sourceUrl } = listJson[0];
+    expect(sourceUrl).toBeString();
+    expect(JSON.parse(await new Response(entriesProc.stdout).text())).toEqual([
+      { name, path, sourceUrl },
+    ]);
+
     // 3. dev mirror track
     const trackProc = Bun.spawn(
       [

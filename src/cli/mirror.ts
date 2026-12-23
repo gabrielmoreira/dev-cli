@@ -113,16 +113,19 @@ export const mirrorListCommand = defineCommand({
       type: "string",
       description: "Only show checkouts of repositories carrying this label",
     },
+    "no-state": {
+      type: "boolean",
+      description: "Only name, path and URL, without running git",
+    },
     root: { type: "string", description: "Explicit dev root directory" },
     json: { type: "boolean", description: "Output in structured JSON format" },
   },
   async run({ args }) {
     const config = getActiveConfig(args.root);
     try {
-      const items = await mirror.list({
-        root: config.root,
-        canonicalPrefix: config.canonicalPrefix,
-      });
+      const source = { root: config.root, canonicalPrefix: config.canonicalPrefix };
+      const items: Array<mirror.MirrorEntry & Partial<mirror.MirrorListItem>> =
+        args.state === false ? await mirror.listEntries(source) : await mirror.list(source);
       let shown = items;
       const labelFilter = args.label;
       if (labelFilter) {
@@ -160,8 +163,13 @@ export const mirrorListCommand = defineCommand({
           }
           let out = `Mirrors in ${config.root}:\n`;
           for (const item of shown) {
+            if (item.branch === undefined) {
+              out += `  ${item.name}${item.sourceUrl ? ` ${item.sourceUrl}` : ""}\n`;
+              out += `    path: ${item.path}\n`;
+              continue;
+            }
             const statusStr = item.isClean ? "clean" : "dirty";
-            const syncStr = item.behind > 0 ? `behind ${item.behind}` : "up-to-date";
+            const syncStr = (item.behind ?? 0) > 0 ? `behind ${item.behind}` : "up-to-date";
             out += `  ${item.name} (${item.branch}) [${statusStr}, ${syncStr}]\n`;
             out += `    path: ${item.path}\n`;
           }

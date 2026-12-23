@@ -686,9 +686,44 @@ export async function worktreeAdminRepoPath(worktreePath: string): Promise<strin
 export async function worktreeOriginUrl(worktreePath: string): Promise<string | undefined> {
   const adminRepoPath = await worktreeAdminRepoPath(worktreePath);
   if (!adminRepoPath) return undefined;
+  const configPath = join(adminRepoPath, "config");
+  const fromFile = fs.exists(configPath) ? readOriginUrl(await fs.readText(configPath)) : undefined;
+  if (fromFile !== undefined) return fromFile ?? undefined;
   const res = await runGit(["-C", adminRepoPath, "config", "--get", "remote.origin.url"]);
   const url = res.stdout.trim();
   return url || undefined;
+}
+
+/**
+ * `remote.origin.url` from a git config file without starting git: null when the file
+ * has none, undefined when it uses syntax only git should interpret (includes, quoting,
+ * escapes, continuations). Like `git config --get`, the last value wins.
+ */
+export function readOriginUrl(text: string): string | null | undefined {
+  let inOrigin = false;
+  let url: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      const header = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"([^"\\]*)")?\s*\]$/.exec(line);
+      if (!header) return undefined;
+      const section = header[1]!.toLowerCase();
+      if (section === "include" || section === "includeif" || section === "remote.origin") {
+        return undefined;
+      }
+      inOrigin = section === "remote" && header[2] === "origin";
+      continue;
+    }
+    if (!inOrigin) continue;
+    const entry = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/.exec(line);
+    if (!entry) return undefined;
+    if (entry[1]!.toLowerCase() !== "url") continue;
+    const value = (entry[2] ?? "").trim();
+    if (/["\\#;]/.test(value)) return undefined;
+    url = value;
+  }
+  return url;
 }
 
 /** `describeTag` costs one more git process, so only callers that compare or show the tag ask. */
