@@ -42,6 +42,7 @@ Retry marks failures the same command may get past by running again later; the J
 | `AGENT_NOT_FOUND`              | 4    |       | mise use -g github:can1357/oh-my-pi                                                       |
 | `API_ERROR`                    | 4    |       |                                                                                           |
 | `AUTH_FAILED`                  | 4    |       | gh auth login # or: az login                                                              |
+| `BATCH_FAILED`                 | 1    |       | dev ws status                                                                             |
 | `BRANCH_ALREADY_MOUNTED`       | 3    |       | dev ws status                                                                             |
 | `CANCELLED`                    | 130  |       |                                                                                           |
 | `CANNOT_DETERMINE_COMMIT`      | 1    |       | dev ws status                                                                             |

@@ -235,7 +235,7 @@ describe("reconcileCollections", () => {
         });
         expect(listCalls).toBe(2);
         expect(shell.calls[0]?.env.QMD_CONFIG_DIR).toBe(join(root, ".dev", "plugins", "qmd"));
-        expect(shell.calls.some((call) => call.args[0] === "update")).toBe(false);
+        expect(shell.calls.some((call) => call.args[0] === "update")).toBe(true);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -309,6 +309,33 @@ describe("reconcileCollections", () => {
       expect(listCalls).toBe(2);
       expect(shell.calls.some((call) => call.args[0] === "update")).toBe(true);
       expect(shell.calls.some((call) => call.args[0] === "embed")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("adds the other collections and reindexes when one cannot be added", async () => {
+    const { base, shell, root } = makeHarness();
+    shell.answerWith((args) =>
+      args[1] === "add" && args[2] === "P:/bad"
+        ? { stdout: "", stderr: "bad folder", exitCode: 1 }
+        : { stdout: "", stderr: "", exitCode: 0 },
+    );
+
+    try {
+      const failure = await reconcileCollections(
+        base,
+        parseQmdConfig(undefined),
+        "wiki",
+        new Map([
+          ["wiki--bad", "P:/bad"],
+          ["wiki--docs", "P:/docs"],
+        ]),
+      );
+
+      expect(shell.calls.some((call) => call.args[2] === "P:/docs")).toBe(true);
+      expect(shell.calls.some((call) => call.args[0] === "update")).toBe(true);
+      expect(failure).toMatchObject({ step: "collection add", stderr: "bad folder" });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

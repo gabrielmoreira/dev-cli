@@ -165,6 +165,7 @@ export async function syncCollections(
 ): Promise<QmdSyncResult> {
   const result: QmdSyncResult = { exitCode: 0, labels: [], warnings: [] };
   const labels = qmdSyncLabels(base.config, opts.label);
+  let firstFailure: QmdFailure | null = null;
   for (const [index, label] of labels.entries()) {
     const resolved = await resolveLabeledSources(base.config, label);
     result.warnings.push(...resolved.warnings);
@@ -177,28 +178,32 @@ export async function syncCollections(
     const update = index === labels.length - 1;
     const embed = update && !opts.noEmbed;
     const failed = await reconcileCollections(base, config, label, desired, { update, embed });
-    if (failed) throw new QmdError(failed);
+    if (failed) firstFailure ??= failed;
     result.labels.push({ label, collections: desired.size });
   }
+  if (firstFailure) throw new QmdError(firstFailure);
   return result;
+}
+
+interface QmdFailure {
+  code: "QMD_FAILED";
+  args: string[];
+  exitCode: number;
+  step: string;
+  stderr: string;
 }
 
 /** Reconciles owned collections (`<label>--*`) toward `desired`: removes
  * stale and adds missing entries. The caller may defer the shared update and
- * embed passes while reconciling several label groups. */
+ * embed passes while reconciling several label groups. One collection that
+ * fails does not stop the others or the reindex; the first failure is returned. */
 export async function reconcileCollections(
   base: PluginBase,
   config: QmdPluginConfig,
   label: string,
   desired: Map<string, string>,
   opts: { update?: boolean; embed: boolean } = { update: true, embed: true },
-): Promise<{
-  code: "QMD_FAILED";
-  args: string[];
-  exitCode: number;
-  step: string;
-  stderr: string;
-} | null> {
+): Promise<QmdFailure | null> {
   const listArgs = ["collection", "list"];
   const list = await qmd(base, config, listArgs);
   if (list.exitCode !== 0) {
@@ -218,12 +223,13 @@ export async function reconcileCollections(
       .map((line) => line.split(/\s+/)[0]!),
   );
 
+  let failure: QmdFailure | null = null;
   for (const name of ownedNames) {
     if (desired.has(name)) continue;
     const args = ["collection", "remove", name];
     const removed = await qmd(base, config, args);
     if (removed.exitCode !== 0) {
-      return {
+      failure ??= {
         code: "QMD_FAILED",
         args,
         exitCode: removed.exitCode,
@@ -251,7 +257,7 @@ export async function reconcileCollections(
     }
     const present = verify.stdout.split("\n").some((line) => line.trim().split(/\s+/)[0] === name);
     if (!present) {
-      return {
+      failure ??= {
         code: "QMD_FAILED",
         args,
         exitCode: added.exitCode,
@@ -261,7 +267,7 @@ export async function reconcileCollections(
     }
   }
 
-  if (opts.update === false) return null;
+  if (opts.update === false) return failure;
 
   const updateArgs = ["update"];
   const update = await qmd(base, config, updateArgs);
@@ -288,7 +294,7 @@ export async function reconcileCollections(
       };
     }
   }
-  return null;
+  return failure;
 }
 
 export const qmdFactory: PluginFactory = createQmdPlugin;

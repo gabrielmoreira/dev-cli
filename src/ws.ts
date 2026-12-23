@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import pLimit from "p-limit";
 import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
+import { BatchError, batchFailure, type BatchFailure } from "./failures.ts";
 import * as fs from "./fs.ts";
 import * as git from "./git.ts";
 import {
@@ -1151,6 +1152,15 @@ export async function status(
   input: WorkspaceStatusInput,
   deps: WorkspaceDeps = defaultDeps,
 ): Promise<WorkspaceStatusResult> {
+  return await observeWorkspace(input, deps);
+}
+
+/** `onFetchError` receives each source that could not be fetched; without it the first one is thrown. */
+async function observeWorkspace(
+  input: WorkspaceStatusInput,
+  deps: WorkspaceDeps,
+  onFetchError?: (sourceKey: string, error: unknown) => void,
+): Promise<WorkspaceStatusResult> {
   if (input.refresh && input.offline) {
     throw new WorkspaceError(
       "CONFLICTING_OPTIONS",
@@ -1189,15 +1199,20 @@ export async function status(
         sourceKey,
       });
 
-      if (deps.fs.exists(mirrorPath)) {
-        await deps.git.fetchMirror({
-          mirrorPath,
-          resolveExtraHeader: input.resolveExtraHeader,
-        });
-      }
+      try {
+        if (deps.fs.exists(mirrorPath)) {
+          await deps.git.fetchMirror({
+            mirrorPath,
+            resolveExtraHeader: input.resolveExtraHeader,
+          });
+        }
 
-      if (deps.fs.exists(adminRepoPath)) {
-        await deps.git.fetchAdminRepo(adminRepoPath, mirrorPath);
+        if (deps.fs.exists(adminRepoPath)) {
+          await deps.git.fetchAdminRepo(adminRepoPath, mirrorPath);
+        }
+      } catch (error) {
+        if (!onFetchError) throw error;
+        onFetchError(sourceKey, error);
       }
     });
   }
@@ -1228,7 +1243,8 @@ export type UpdateAction =
   | "fast_forward"
   | "rebase"
   | "up_to_date"
-  | "skipped";
+  | "skipped"
+  | "failed";
 
 export type UpdateSkipReason =
   | "dirty_worktree"
@@ -1467,6 +1483,8 @@ export interface MountUpdateResult {
   mirrorReused?: boolean;
   /** Non-fatal condition reported to the user. */
   warning?: string;
+  /** Why a failed mount was left as it is. */
+  error?: { code: string; message: string };
   stash?: git.StashFastForwardResult["stash"];
 }
 
@@ -1582,12 +1600,33 @@ async function createDeclaredMount(params: {
   return { commitSha, mirrorReused: !mirror.created, hookWarning: postCheckoutRes.warning };
 }
 
+/** Adds each planned mount, attempting all of them; what failed is thrown at the end. */
+export async function addEach<T extends { path: string }>(
+  planned: T[],
+  addMount: (mount: T) => Promise<WorkspaceAddResult>,
+): Promise<WorkspaceAddResult[]> {
+  const mounts: WorkspaceAddResult[] = [];
+  const failures: BatchFailure[] = [];
+  for (const mount of planned) {
+    try {
+      mounts.push(await addMount(mount));
+    } catch (error) {
+      if (planned.length === 1) throw error;
+      failures.push(batchFailure(mount.path, error));
+    }
+  }
+  if (failures.length > 0) throw new BatchError(planned.length, failures, { mounts });
+  return mounts;
+}
+
 export async function update(
   input: WorkspaceUpdateInput,
   deps: WorkspaceDeps = defaultDeps,
 ): Promise<WorkspaceUpdateResult> {
   // Step 1: Observe current status (handling refresh or offline as requested)
-  const statusRes = await status(
+  // A repository that cannot be fetched fails its own mounts, not the workspace.
+  const fetchErrors = new Map<string, unknown>();
+  const statusRes = await observeWorkspace(
     {
       root: input.root,
       workspaceName: input.workspaceName,
@@ -1597,6 +1636,7 @@ export async function update(
       resolveExtraHeader: input.resolveExtraHeader,
     },
     deps,
+    input.dryRun ? undefined : (sourceKey, error) => fetchErrors.set(sourceKey, error),
   );
 
   const manifestPath = join(statusRes.workspacePath, "ws.md");
@@ -1652,13 +1692,8 @@ export async function update(
     };
   }
 
-  // Step 4: Mutate (execute fast-forwards)
-  const mountResults: MountUpdateResult[] = [];
-  let updatedCount = 0;
-  let upToDateCount = 0;
-  let skippedCount = 0;
-
-  for (const item of plan) {
+  // Step 4: Mutate. Every mount is attempted; what failed is thrown at the end.
+  const applyMount = async (item: (typeof plan)[number]): Promise<MountUpdateResult> => {
     const statusForMount = statusRes.mounts.find((m) => m.path === item.path);
     const prevCommit = statusForMount?.observed.currentRevision?.commitSha;
 
@@ -1671,7 +1706,7 @@ export async function update(
         hooks: createHooks.get(item.path)!,
         deps,
       });
-      mountResults.push({
+      return {
         path: item.path,
         source: item.source,
         action: "create",
@@ -1679,8 +1714,7 @@ export async function update(
         mirrorReused: created.mirrorReused,
         newCommit: created.commitSha,
         warning: created.hookWarning,
-      });
-      updatedCount++;
+      };
     } else if (item.action === "checkout") {
       const worktreePath = join(statusRes.workspacePath, item.path);
       const revision = item.revision!;
@@ -1690,15 +1724,14 @@ export async function update(
         await deps.git.checkoutRevision(worktreePath, revisionTarget(revision));
       }
       const reinspected = await deps.git.inspectWorktree(worktreePath);
-      mountResults.push({
+      return {
         path: item.path,
         source: item.source,
         action: "checkout",
         revision,
         previousCommit: prevCommit,
         newCommit: reinspected.currentRevision?.commitSha,
-      });
-      updatedCount++;
+      };
     } else if (item.action === "fast_forward") {
       const worktreePath = join(statusRes.workspacePath, item.path);
       let stash: MountUpdateResult["stash"];
@@ -1725,15 +1758,14 @@ export async function update(
         await deps.git.fastForward({ worktreePath, targetRef: item.targetRef! });
       }
       const reinspected = await deps.git.inspectWorktree(worktreePath);
-      mountResults.push({
+      return {
         path: item.path,
         source: item.source,
         action: "fast_forward",
         previousCommit: prevCommit,
         newCommit: reinspected.currentRevision?.commitSha,
         stash,
-      });
-      updatedCount++;
+      };
     } else if (item.action === "rebase") {
       const worktreePath = join(statusRes.workspacePath, item.path);
       const rebaseResult = await deps.git.rebaseOnto({
@@ -1749,48 +1781,71 @@ export async function update(
       }
       if (rebaseResult.ok) {
         const reinspected = await deps.git.inspectWorktree(worktreePath);
-        mountResults.push({
+        return {
           path: item.path,
           source: item.source,
           action: "rebase",
           previousCommit: prevCommit,
           newCommit: reinspected.currentRevision?.commitSha,
-        });
-        updatedCount++;
+        };
       } else {
-        mountResults.push({
+        return {
           path: item.path,
           source: item.source,
           action: "skipped",
           reason: "rebase_conflict",
           previousCommit: prevCommit,
           warning: rebaseResult.conflicts,
-        });
-        skippedCount++;
+        };
       }
     } else if (item.action === "up_to_date") {
-      mountResults.push({
+      return {
         path: item.path,
         source: item.source,
         action: "up_to_date",
         previousCommit: prevCommit,
         newCommit: prevCommit,
-      });
-      upToDateCount++;
+      };
     } else {
-      mountResults.push({
+      return {
         path: item.path,
         source: item.source,
         action: "skipped",
         reason: item.reason,
         previousCommit: prevCommit,
+      };
+    }
+  };
+
+  const mountResults: MountUpdateResult[] = [];
+  const failures: BatchFailure[] = [];
+  for (const item of plan) {
+    try {
+      const sourceKey = deps.git.normalizeSourceKey(item.source);
+      if (fetchErrors.has(sourceKey)) throw fetchErrors.get(sourceKey);
+      mountResults.push(await applyMount(item));
+    } catch (error) {
+      const failure = batchFailure(item.path, error);
+      failures.push(failure);
+      mountResults.push({
+        path: item.path,
+        source: item.source,
+        action: "failed",
+        error: { code: failure.code, message: failure.message },
       });
-      skippedCount++;
     }
   }
+  const count = (...actions: UpdateAction[]) =>
+    mountResults.filter((mount) => actions.includes(mount.action)).length;
+  const summary = {
+    total: currentManifest.mounts.length,
+    updated: count("create", "checkout", "fast_forward", "rebase"),
+    upToDate: count("up_to_date"),
+    skipped: count("skipped"),
+  };
 
   let hookWarning: string | undefined;
-  if (updatedCount > 0 && input.globalHooks?.post_sync && !input.skipHooks) {
+  if (summary.updated > 0 && input.globalHooks?.post_sync && !input.skipHooks) {
     const postSync = deps.trust.resolveHookExecution({
       sourceUrl: "",
       hookName: "post_sync",
@@ -1818,17 +1873,23 @@ export async function update(
     }
   }
 
+  if (failures.length > 0) {
+    if (plan.length === 1) throw failures[0]!.error;
+    throw new BatchError(plan.length, failures, {
+      workspaceName: input.workspaceName,
+      mounts: mountResults,
+      summary,
+      hookWarning,
+      healWarnings: statusRes.healWarnings,
+    });
+  }
+
   return {
     workspaceName: input.workspaceName,
     workspacePath: statusRes.workspacePath,
     dryRun: false,
     mounts: mountResults,
-    summary: {
-      total: currentManifest.mounts.length,
-      updated: updatedCount,
-      upToDate: upToDateCount,
-      skipped: skippedCount,
-    },
+    summary,
     hookWarning,
     healWarnings: statusRes.healWarnings,
   };

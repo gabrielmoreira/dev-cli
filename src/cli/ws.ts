@@ -21,6 +21,7 @@ import {
 import { createAzureDevOps } from "../ado.ts";
 import { createGitHubClient } from "../github.ts";
 import * as prWorkspace from "../pr-workspace.ts";
+import { BatchError } from "../failures.ts";
 import { CancelledError, ui } from "../ui.ts";
 import { canPrompt, getActiveConfig, getAmbient } from "./context.ts";
 import {
@@ -67,6 +68,48 @@ function reportWorkspaceError(error: unknown, config: RuntimeConfig, json?: bool
         : "dev label add <label> <repository-url>";
   }
   return reportError(error, json);
+}
+
+function formatAddedMount(result: ws.WorkspaceAddResult): string {
+  const at = `${result.mountName} @ ${ws.describeRevision(result.revision)}`;
+  if (result.outcome === "already_mounted") {
+    return `○ ${at} is already mounted in '${result.workspaceName}'`;
+  }
+  const verb = result.outcome === "adopted" ? "Adopted existing checkout" : "Mounted";
+  const reused = result.mirrorReused ? " (reused the local mirror)" : "";
+  return `✓ ${verb} ${at} from ${result.source} in '${result.workspaceName}'${reused}`;
+}
+
+function formatUpdatedMounts(mounts: ws.MountUpdateResult[], workspaceName: string): string {
+  let out = "";
+  for (const mount of mounts) {
+    if (mount.action === "create") {
+      const reused = mount.mirrorReused ? ", reused the local mirror" : "";
+      out += `  ✓ ${mount.path}: created at ${ws.describeRevision(mount.revision!)} (${mount.newCommit?.slice(0, 8)}${reused})\n`;
+    } else if (mount.action === "checkout") {
+      out += `  ✓ ${mount.path}: back on ${ws.describeRevision(mount.revision!)} (${mount.newCommit?.slice(0, 8)})\n`;
+    } else if (mount.action === "fast_forward") {
+      out += `  ✓ ${mount.path}: fast-forwarded (${mount.previousCommit?.slice(0, 8)} -> ${mount.newCommit?.slice(0, 8)})\n`;
+    } else if (mount.action === "rebase") {
+      out += `  ✓ ${mount.path}: rebased onto remote (${mount.previousCommit?.slice(0, 8)} -> ${mount.newCommit?.slice(0, 8)})\n`;
+    } else if (mount.action === "up_to_date") {
+      out += `  ○ ${mount.path}: up to date (${mount.newCommit?.slice(0, 8)})\n`;
+    } else if (mount.action === "failed") {
+      out += `  ✗ ${mount.path}: ${mount.error!.message.split(/\r?\n/)[0]}\n`;
+    } else {
+      const skip = describeSkipReason(mount.reason, workspaceName);
+      out += `  ⚠ ${mount.path}: skipped, ${skip.why}\n`;
+      if (skip.hint) out += `    ↳ ${skip.hint}\n`;
+    }
+    if (mount.warning) {
+      out += `    ⚠ ${mount.warning}\n`;
+    }
+    if (mount.stash) {
+      out += `    Work restored, backup retained: ${mount.stash.stashName} (${mount.stash.stashSha.slice(0, 8)})\n`;
+      out += `    Recovery: ${mount.stash.recovery}\n`;
+    }
+  }
+  return out;
 }
 
 async function resolvePullRequestPlan(
@@ -1177,44 +1220,30 @@ export const wsAddCommand = defineCommand({
           return 0;
       }
 
-      const results: ws.WorkspaceAddResult[] = [];
-      for (const mount of plannedMounts) {
-        results.push(
-          await ws.add({
-            root: config.root,
-            workspacePrefix: config.workspacePrefix,
-            workspaceName: workspace.value,
-            source: mount.source,
-            path: mount.path,
-            branch: mount.branch,
-            tag: args.tag,
-            commit: args.commit,
-            readonly: args.readonly,
-            extraHeader:
-              resolvedHeaders.get(mount.source) ?? (await resolveExtraHeader(config, mount.source)),
-            trustedScopes: config.trustedScopes,
-            explicitConsent: args.consent || args.force,
-            hooks,
-            globalHooks: config.hooks,
-          }),
-        );
-      }
+      const results = await ws.addEach(plannedMounts, async (mount) =>
+        ws.add({
+          root: config.root,
+          workspacePrefix: config.workspacePrefix,
+          workspaceName: workspace.value,
+          source: mount.source,
+          path: mount.path,
+          branch: mount.branch,
+          tag: args.tag,
+          commit: args.commit,
+          readonly: args.readonly,
+          extraHeader:
+            resolvedHeaders.get(mount.source) ?? (await resolveExtraHeader(config, mount.source)),
+          trustedScopes: config.trustedScopes,
+          explicitConsent: args.consent || args.force,
+          hooks,
+          globalHooks: config.hooks,
+        }),
+      );
 
       ui.result({
         data: results.length === 1 ? results[0] : results,
         json: args.json,
-        text: () =>
-          results
-            .map((result) => {
-              const at = `${result.mountName} @ ${ws.describeRevision(result.revision)}`;
-              if (result.outcome === "already_mounted") {
-                return `○ ${at} is already mounted in '${result.workspaceName}'`;
-              }
-              const verb = result.outcome === "adopted" ? "Adopted existing checkout" : "Mounted";
-              const reused = result.mirrorReused ? " (reused the local mirror)" : "";
-              return `✓ ${verb} ${at} from ${result.source} in '${result.workspaceName}'${reused}`;
-            })
-            .join("\n"),
+        text: () => results.map(formatAddedMount).join("\n"),
         next: [
           {
             command: `dev ws status --ws ${workspace.value}`,
@@ -1228,6 +1257,9 @@ export const wsAddCommand = defineCommand({
       warnHealFailures(results);
       return 0;
     } catch (error) {
+      if (error instanceof BatchError && !args.json)
+        for (const mount of error.details.mounts as ws.WorkspaceAddResult[])
+          ui.log(formatAddedMount(mount));
       return reportWorkspaceError(error, config, args.json);
     }
   },
@@ -1480,31 +1512,7 @@ export const wsUpdateCommand = defineCommand({
             out += `Hook:      ⚠ ${result.hookWarning}\n`;
           }
           out += "\n";
-          for (const mount of result.mounts) {
-            if (mount.action === "create") {
-              const reused = mount.mirrorReused ? ", reused the local mirror" : "";
-              out += `  ✓ ${mount.path}: created at ${ws.describeRevision(mount.revision!)} (${mount.newCommit?.slice(0, 8)}${reused})\n`;
-            } else if (mount.action === "checkout") {
-              out += `  ✓ ${mount.path}: back on ${ws.describeRevision(mount.revision!)} (${mount.newCommit?.slice(0, 8)})\n`;
-            } else if (mount.action === "fast_forward") {
-              out += `  ✓ ${mount.path}: fast-forwarded (${mount.previousCommit?.slice(0, 8)} -> ${mount.newCommit?.slice(0, 8)})\n`;
-            } else if (mount.action === "rebase") {
-              out += `  ✓ ${mount.path}: rebased onto remote (${mount.previousCommit?.slice(0, 8)} -> ${mount.newCommit?.slice(0, 8)})\n`;
-            } else if (mount.action === "up_to_date") {
-              out += `  ○ ${mount.path}: up to date (${mount.newCommit?.slice(0, 8)})\n`;
-            } else {
-              const skip = describeSkipReason(mount.reason, result.workspaceName);
-              out += `  ⚠ ${mount.path}: skipped, ${skip.why}\n`;
-              if (skip.hint) out += `    ↳ ${skip.hint}\n`;
-            }
-            if (mount.warning) {
-              out += `    ⚠ ${mount.warning}\n`;
-            }
-            if (mount.stash) {
-              out += `    Work restored, backup retained: ${mount.stash.stashName} (${mount.stash.stashSha.slice(0, 8)})\n`;
-              out += `    Recovery: ${mount.stash.recovery}\n`;
-            }
-          }
+          out += formatUpdatedMounts(result.mounts, result.workspaceName);
           return out;
         },
         next: result.dryRun
@@ -1518,6 +1526,14 @@ export const wsUpdateCommand = defineCommand({
       });
       return 0;
     } catch (error) {
+      if (error instanceof BatchError && !args.json) {
+        const { mounts, workspaceName, hookWarning } = error.details as Pick<
+          ws.WorkspaceUpdateResult,
+          "mounts" | "workspaceName" | "hookWarning"
+        >;
+        ui.log(formatUpdatedMounts(mounts, workspaceName).trimEnd());
+        if (hookWarning) ui.warn(`⚠ ${hookWarning}`);
+      }
       return reportWorkspaceError(error, config, args.json);
     }
   },

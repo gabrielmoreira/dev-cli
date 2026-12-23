@@ -41,6 +41,7 @@ export function closestName(value: string, candidates: readonly string[]): strin
  * otherwise it stays as syntax for the user to fill in.
  */
 export const NEXT_STEPS: Record<string, string | undefined> = {
+  BATCH_FAILED: "dev ws status",
   BRANCH_ALREADY_MOUNTED: "dev ws status",
   API_ERROR: undefined,
   AUTH_FAILED: "gh auth login    # or: az login",
@@ -157,6 +158,7 @@ export const RETRYABLE_CODES: ReadonlySet<string> = new Set([
 
 export const EXIT_CODES: Record<string, number> = {
   // Deliberate generic failures retain their existing exit status.
+  BATCH_FAILED: 1,
   CANNOT_DETERMINE_COMMIT: 1,
   ERROR: 1,
   FAILED: 1,

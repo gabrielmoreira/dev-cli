@@ -408,6 +408,25 @@ type RootMirrorResult = Awaited<ReturnType<typeof mirror.sync>> & {
 
 type RootProviderResult = Awaited<ReturnType<typeof syncProvidersWithData>>;
 
+/** What went wrong in a mirror sync that carried on. A checkout already at its remote is no failure. */
+export function mirrorSyncFailures(
+  result: Pick<RootMirrorResult, "refreshFailures" | "skipped"> & Partial<RootMirrorResult>,
+): { code: string; message: string }[] {
+  return [
+    ...result.refreshFailures.map(({ path, code, reason }) => ({
+      code,
+      message: `${path}: ${reason}`,
+    })),
+    ...(result.labelMirrors?.failures ?? []).map(({ url, code, reason }) => ({
+      code,
+      message: `${url}: ${reason}`,
+    })),
+    ...result.skipped.flatMap(({ path, code, reason }) =>
+      code ? [{ code, message: `${path}: ${reason}` }] : [],
+    ),
+  ];
+}
+
 export interface SyncRootResult {
   phases: {
     providers: RootSyncStep<RootProviderResult> | null;
@@ -517,23 +536,7 @@ export async function syncRoot(
       : []),
     ...(!mirrors.ok ? [{ component: "mirrors", code: mirrors.code, message: mirrors.error }] : []),
     ...(mirrors.ok
-      ? mirrors.result.refreshFailures.map(({ path, code, reason }) => ({
-          component: "mirrors",
-          code,
-          message: `${path}: ${reason}`,
-        }))
-      : []),
-    ...(mirrors.ok
-      ? mirrors.result.labelMirrors.failures.map(({ url, code, reason }) => ({
-          component: "mirrors",
-          code,
-          message: `${url}: ${reason}`,
-        }))
-      : []),
-    ...(mirrors.ok
-      ? mirrors.result.skipped.flatMap(({ path, code, reason }) =>
-          code ? [{ component: "mirrors", code, message: `${path}: ${reason}` }] : [],
-        )
+      ? mirrorSyncFailures(mirrors.result).map((item) => ({ component: "mirrors", ...item }))
       : []),
     ...workspaces.flatMap((item) =>
       item.ok

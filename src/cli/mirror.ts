@@ -5,12 +5,13 @@ import { resolveExtraHeader } from "../credentials.ts";
 import { formatNextStep, ui } from "../ui.ts";
 import { canPrompt, getActiveConfig, getAmbient } from "./context.ts";
 import { normalizeSourceKey } from "../git.ts";
+import { mirrorSyncFailures } from "../sync.ts";
 import { createPluginBase, emit } from "../plugins/index.ts";
 import { resolveChoiceInput, resolveConfirmation, resolveTextInput } from "./input.ts";
 import { resolveRepositoryInput } from "./repository-input.ts";
 import { resolveMirrorSourceInput } from "./mirror-input.ts";
 import { hasExplicitSubcommand, runNestedCommand } from "./run.ts";
-import { reportError } from "./errors.ts";
+import { reportError, reportExitCode } from "./errors.ts";
 import { listFiles } from "../workspaceFiles.ts";
 function reportMirrorError(
   error: unknown,
@@ -332,7 +333,7 @@ export const mirrorSyncCommand = defineCommand({
           .filter((u) => u.sourceUrl)
           .map((u) => ({ sourceKey: normalizeSourceKey(u.sourceUrl!), revision: u.branch })),
       });
-      return 0;
+      return reportExitCode(mirrorSyncFailures(result).length > 0 ? 1 : 0);
     } catch (error) {
       return reportMirrorError(error, config, args.json);
     }

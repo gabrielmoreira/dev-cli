@@ -150,6 +150,12 @@ label_defs:
 
 A missing mirror is created by the next `dev mirror sync` or `dev sync --all`. `dev label add` offers to create it right away in a terminal, and `--sync` does it in a script. Taking a label off a repository never deletes its mirror; the command names the mirrors no label needs anymore.
 
+Commands that work through several repositories attempt every one of them, then report what failed:
+
+- `dev mirror sync` prints its whole result and exits 1 when a mirror could not be fetched, created, or updated. A mirror that is already up to date is not a failure.
+- `dev ws update` exits nonzero with an error that carries `failures` (`{ path, code, message }`) and `mounts`, the outcome of every mount. One failure keeps its own code and next step; several report `BATCH_FAILED`. An update that is invalid as a whole, such as an untrusted hook, still stops before anything changes. `dev ws add` with several selected repositories reports the same way; its `mounts` lists the ones it added.
+- `dev qmd sync` adds the other collections and reindexes before it reports the first failure.
+
 `dev mirror sync <repository>` exits 2 with `SOURCE_NOT_FOUND` when no mirror matches that repository; the error names the repository and points to `dev mirror ls`. An unfiltered sync with no mirrors remains successful. A matching checkout whose admin repository vanished still reports `MIRROR_ADMIN_MISSING` without touching its files. Sync reports preserved local edits with the stash name, SHA, and `git -C "<path>" stash apply <sha>` recovery command.
 
 The same label drives `dev pr --label`, `dev ws init --label`, `dev mirror list --label`, and `dev qmd sync`.
