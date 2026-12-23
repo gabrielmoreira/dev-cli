@@ -86,6 +86,23 @@ describe("describeError", () => {
 });
 
 describe("reportError exit codes", () => {
+  test.each([
+    ["TIMEOUT", true],
+    ["NETWORK", true],
+    ["AUTH_FAILED", false],
+    ["DIRTY_WORKTREE", false],
+  ] as const)("tells a client whether %s is worth retrying", (code, retryable) => {
+    ui.reset();
+    const printed: string[] = [];
+    const stderr = spyOn(console, "error").mockImplementation((text) => printed.push(String(text)));
+    try {
+      reportError(new Coded(code, "it failed"), true);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(JSON.parse(printed.join("\n")).error.retryable).toBe(retryable);
+  });
+
   test("separates wrong usage, refusal, external failure, and the rest", () => {
     ui.reset();
     const stderr = spyOn(console, "error").mockImplementation(() => {});

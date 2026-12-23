@@ -138,6 +138,18 @@ export const EXIT_CODE_MEANINGS: Record<number, string> = {
 };
 
 export const EXIT_USAGE = 2;
+/**
+ * Failures that the same command may get past by running again, unchanged, a little later.
+ * Everything else needs a different input, a change on disk, or a person.
+ */
+export const RETRYABLE_CODES: ReadonlySet<string> = new Set([
+  "FILE_LOCKED",
+  "HERDR_SERVER_START_TIMEOUT",
+  "NETWORK",
+  "RATE_LIMITED",
+  "TIMEOUT",
+]);
+
 export const EXIT_CODES: Record<string, number> = {
   // Deliberate generic failures retain their existing exit status.
   CANNOT_DETERMINE_COMMIT: 1,
@@ -314,6 +326,7 @@ export function reportError(error: unknown, json?: boolean): number {
           error: {
             code: described.code ?? "ERROR",
             message: described.message,
+            retryable: RETRYABLE_CODES.has(described.code ?? "ERROR"),
             ...(described.nextStep ? { nextStep: described.nextStep } : {}),
             ...described.details,
             ...(Array.isArray(described.details?.candidates) ? { details: described.details } : {}),

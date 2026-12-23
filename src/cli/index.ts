@@ -33,6 +33,7 @@ import {
   EXIT_CODE_MEANINGS,
   EXIT_CODES,
   NEXT_STEPS,
+  RETRYABLE_CODES,
   reportError,
   takeReportedExitCode,
   closestName,
@@ -203,7 +204,7 @@ export async function formatHelp(isLlms = false): Promise<string> {
       errorCodes: Object.fromEntries(
         Object.entries(EXIT_CODES).map(([code, exitCode]) => [
           code,
-          { exitCode, nextStep: NEXT_STEPS[code] ?? null },
+          { exitCode, nextStep: NEXT_STEPS[code] ?? null, retryable: RETRYABLE_CODES.has(code) },
         ]),
       ),
     },

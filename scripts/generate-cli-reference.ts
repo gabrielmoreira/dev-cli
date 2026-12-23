@@ -1,5 +1,5 @@
 import { formatHelp } from "../src/cli/index.ts";
-import { EXIT_CODE_MEANINGS, EXIT_CODES, NEXT_STEPS } from "../src/cli/errors.ts";
+import { EXIT_CODE_MEANINGS, EXIT_CODES, NEXT_STEPS, RETRYABLE_CODES } from "../src/cli/errors.ts";
 import { CONCEPTS } from "../src/concepts.ts";
 
 interface ArgumentDescription {
@@ -146,13 +146,15 @@ const output = [
   "## Error codes",
   "",
   "An empty next step means the error message supplies the context; no generic remedy is added.",
+  "Retry marks failures the same command may get past by running again later; the JSON error carries it as `retryable`.",
   "",
-  "| Code | Exit | Next step |",
-  "| --- | --- | --- |",
+  "| Code | Exit | Retry | Next step |",
+  "| --- | --- | --- | --- |",
   ...Object.entries(EXIT_CODES)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(
-      ([code, exitCode]) => `| \`${code}\` | ${exitCode} | ${escapeCell(NEXT_STEPS[code] ?? "")} |`,
+      ([code, exitCode]) =>
+        `| \`${code}\` | ${exitCode} | ${RETRYABLE_CODES.has(code) ? "yes" : ""} | ${escapeCell(NEXT_STEPS[code] ?? "")} |`,
     ),
   "",
   ...renderCommand(rootCommand, []),
