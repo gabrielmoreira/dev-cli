@@ -20,6 +20,24 @@ type ByteReader = {
   releaseLock(): void;
 };
 
+/**
+ * Stops a process and what it started. On Windows `kill()` ends only that process, and `git` and
+ * `az` there are launchers: the real work would go on after dev reported a timeout.
+ */
+export async function killProcessTree(proc: { pid: number; kill(): void }): Promise<void> {
+  if (process.platform === "win32") {
+    try {
+      await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], {
+        stdout: "ignore",
+        stderr: "ignore",
+      }).exited;
+    } catch {
+      // Without taskkill, stopping the launcher below is the best left.
+    }
+  }
+  proc.kill();
+}
+
 async function readText(reader: ByteReader): Promise<string> {
   const decoder = new TextDecoder();
   let text = "";
@@ -42,7 +60,7 @@ export async function runCommand(
   try {
     let deadlineFired = false;
     let operationComplete = false;
-    let termination: Promise<void> | undefined;
+    let termination: Promise<unknown> | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const inheritStdio = options.stdio === "inherit";
     const proc = Bun.spawn([command, ...args], {
@@ -63,14 +81,16 @@ export async function runCommand(
       timeout = setTimeout(() => {
         if (!operationComplete) {
           deadlineFired = true;
-          try {
-            if (process.platform === "win32") proc.kill();
-            else process.kill(-proc.pid, "SIGKILL");
-          } catch {
+          let killed: Promise<void> | undefined;
+          if (process.platform === "win32") killed = killProcessTree(proc);
+          else {
             try {
+              process.kill(-proc.pid, "SIGKILL");
+            } catch {
               proc.kill();
-            } catch {}
+            }
           }
+          termination = killed;
 
           if (stdoutReader && stderrReader) {
             const cancelReader = (reader: ByteReader) => {
@@ -84,9 +104,10 @@ export async function runCommand(
               }
             };
             termination = Promise.all([
+              killed,
               cancelReader(stdoutReader),
               cancelReader(stderrReader),
-            ]).then(() => undefined);
+            ]);
           }
         }
       }, options.timeoutMs);

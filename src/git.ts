@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { canonicalAdminRepoPath, gitPoolPath, reposDir, workspaceAdminRepoPath } from "./paths.ts";
 import { withHostLimit } from "./host-limit.ts";
+import { killProcessTree } from "./shell.ts";
 
 export {
   deriveCanonicalParts,
@@ -153,10 +154,9 @@ export async function runGit(
       stdout: "pipe",
       stderr: "pipe",
     });
-    let timedOut = false;
+    let killed: Promise<void> | undefined;
     const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill();
+      killed = killProcessTree(proc);
     }, timeoutMs);
     const output = Promise.all([
       new Response(proc.stdout).text(),
@@ -164,7 +164,8 @@ export async function runGit(
     ]);
     const exitCode = await proc.exited;
     clearTimeout(timer);
-    if (timedOut) {
+    if (killed) {
+      await killed;
       // A helper git started (git-remote-https) can keep the pipes open after git is gone.
       const [stdout] = await Promise.race([output, Bun.sleep(1000).then(() => ["", ""])]);
       const seconds = Math.round(timeoutMs / 1000);
@@ -176,6 +177,21 @@ export async function runGit(
   };
 
   return options.source ? await withHostLimit(options.source, execute) : await execute();
+}
+
+/** For reads whose failure means "none": a timeout is not an answer, so it is thrown instead. */
+async function readGit(
+  args: string[],
+  options: { env?: Record<string, string>; timeoutMs?: number } = {},
+): Promise<GitExecResult> {
+  const result = await runGit(args, options);
+  if (result.exitCode !== 0 && classifyGitError(result.stderr) === "TIMEOUT") {
+    throw new GitError("TIMEOUT", redactCredentials(result.stderr), {
+      args,
+      stderr: result.stderr,
+    });
+  }
+  return result;
 }
 
 export interface RemoteBranches {
@@ -689,26 +705,21 @@ export interface ObservedWorktree {
   behindCount: number;
 }
 
-export async function isDirty(worktreePath: string): Promise<boolean> {
-  const res = await runGit(["-C", worktreePath, "status", "--porcelain"]);
-  return res.exitCode === 0 && res.stdout.length > 0;
-}
-
 export async function currentRevision(
   worktreePath: string,
 ): Promise<{ branch?: string; commitSha?: string; tag?: string }> {
-  const branchRes = await runGit(["-C", worktreePath, "branch", "--show-current"]);
+  const branchRes = await readGit(["-C", worktreePath, "branch", "--show-current"]);
   const branch =
     branchRes.exitCode === 0 && branchRes.stdout.length > 0 ? branchRes.stdout : undefined;
 
-  const shaRes = await runGit(["-C", worktreePath, "rev-parse", "HEAD"]);
+  const shaRes = await readGit(["-C", worktreePath, "rev-parse", "HEAD"]);
   const commitSha = shaRes.exitCode === 0 && shaRes.stdout.length > 0 ? shaRes.stdout : undefined;
 
   return { branch, commitSha, tag: await exactTag(worktreePath) };
 }
 
 async function exactTag(worktreePath: string): Promise<string | undefined> {
-  const result = await runGit(["-C", worktreePath, "describe", "--tags", "--exact-match"]);
+  const result = await readGit(["-C", worktreePath, "describe", "--tags", "--exact-match"]);
   return result.exitCode === 0 && result.stdout.length > 0 ? result.stdout : undefined;
 }
 
@@ -799,7 +810,7 @@ export function readOriginUrl(text: string): string | null | undefined {
 /** `describeTag` costs one more git process, so only callers that compare or show the tag ask. */
 export async function inspectWorktree(
   worktreePath: string,
-  options: { describeTag?: boolean } = {},
+  options: { describeTag?: boolean; timeoutMs?: number } = {},
 ): Promise<ObservedWorktree> {
   if (!fs.exists(worktreePath)) {
     return {
@@ -832,8 +843,9 @@ export async function inspectWorktree(
 
   const [statusResult, tag] = await Promise.all([
     // Without optional locks a background read never takes the index lock from the user's git.
-    runGit(["-C", worktreePath, "status", "--porcelain=v2", "--branch", "--ahead-behind"], {
+    readGit(["-C", worktreePath, "status", "--porcelain=v2", "--branch", "--ahead-behind"], {
       env: { GIT_OPTIONAL_LOCKS: "0" },
+      timeoutMs: options.timeoutMs,
     }),
     options.describeTag ? exactTag(worktreePath) : undefined,
   ]);
@@ -846,7 +858,7 @@ export async function inspectWorktree(
   let behindCount = status.aheadBehind?.behind ?? 0;
 
   if (!status.aheadBehind && commitSha && branch) {
-    const countRes = await runGit([
+    const countRes = await readGit([
       "-C",
       worktreePath,
       "rev-list",
@@ -863,7 +875,7 @@ export async function inspectWorktree(
       }
     } else {
       // A local-only branch has no upstream or origin/<branch>. Count commits no remote has.
-      const localOnly = await runGit([
+      const localOnly = await readGit([
         "-C",
         worktreePath,
         "rev-list",
@@ -877,7 +889,7 @@ export async function inspectWorktree(
   } else if (!branch && commitSha) {
     // A detached HEAD has no upstream: its local commits are the ones no
     // branch, tag or remote reaches, and a checkout would leave them behind.
-    const countRes = await runGit([
+    const countRes = await readGit([
       "-C",
       worktreePath,
       "rev-list",

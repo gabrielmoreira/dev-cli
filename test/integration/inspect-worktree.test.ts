@@ -45,6 +45,14 @@ describe("inspectWorktree rules", () => {
     );
   });
 
+  it("reports a status that timed out instead of a clean checkout", async () => {
+    const path = await clone("slow");
+    await fs.writeText(join(path, "changed.txt"), "changed");
+    await expect(git.inspectWorktree(path, { timeoutMs: 1 })).rejects.toMatchObject({
+      code: "TIMEOUT",
+    });
+  });
+
   it("reports branch, commit and both directions against the upstream", async () => {
     const path = await clone("upstream");
     await run(path, "reset", "--hard", "HEAD~1");
