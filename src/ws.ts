@@ -11,6 +11,7 @@ import {
 } from "./paths.ts";
 import * as manifest from "./manifest.ts";
 import * as shell from "./shell.ts";
+import { INSPECT_CONCURRENCY, mapWithConcurrency } from "./mirror.ts";
 import * as trust from "./trust.ts";
 import type { TrustedScope, GlobalHooksConfig } from "./config.ts";
 
@@ -1122,9 +1123,16 @@ export async function status(
 
   // If refresh requested and not offline, fetch from remotes
   if (input.refresh && !input.offline) {
-    for (const mount of currentManifest.mounts) {
-      const sourceKey = deps.git.normalizeSourceKey(mount.source);
-      const mirrorPath = gitPoolPath({ root: input.root, source: mount.source });
+    // Mounts of one source share a mirror and an admin repository, so each source is fetched once.
+    // Network fetches stay under the per-host limit of the git layer.
+    const sources = new Map(
+      currentManifest.mounts.map((mount) => [
+        deps.git.normalizeSourceKey(mount.source),
+        mount.source,
+      ]),
+    );
+    await mapWithConcurrency([...sources], INSPECT_CONCURRENCY, async ([sourceKey, source]) => {
+      const mirrorPath = gitPoolPath({ root: input.root, source });
       const adminRepoPath = workspaceAdminRepoPath({
         root: input.root,
         workspaceName: input.workspaceName,
@@ -1141,14 +1149,15 @@ export async function status(
       if (deps.fs.exists(adminRepoPath)) {
         await deps.git.fetchAdminRepo(adminRepoPath, mirrorPath);
       }
-    }
+    });
   }
 
   const observedMap: Record<string, git.ObservedWorktree> = {};
-  for (const mount of currentManifest.mounts) {
-    const mountPath = join(workspacePath, mount.path);
-    observedMap[mount.path] = await deps.git.inspectWorktree(mountPath);
-  }
+  await mapWithConcurrency(currentManifest.mounts, INSPECT_CONCURRENCY, async (mount) => {
+    observedMap[mount.path] = await deps.git.inspectWorktree(join(workspacePath, mount.path), {
+      describeTag: true,
+    });
+  });
 
   const mounts = compareWorkspace(currentManifest.mounts, observedMap);
   const isClean = mounts.every((m) => m.state === "clean");
@@ -2230,7 +2239,7 @@ export async function tag(
 
     const worktreePath = join(workspacePath, input.mountPath);
     const observed = deps.fs.exists(worktreePath)
-      ? await deps.git.inspectWorktree(worktreePath)
+      ? await deps.git.inspectWorktree(worktreePath, { describeTag: true })
       : undefined;
     if (
       mount.revision.mode === "tag" &&

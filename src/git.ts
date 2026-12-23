@@ -634,10 +634,43 @@ export async function currentRevision(
   const shaRes = await runGit(["-C", worktreePath, "rev-parse", "HEAD"]);
   const commitSha = shaRes.exitCode === 0 && shaRes.stdout.length > 0 ? shaRes.stdout : undefined;
 
-  const tagRes = await runGit(["-C", worktreePath, "describe", "--tags", "--exact-match"]);
-  const tag = tagRes.exitCode === 0 && tagRes.stdout.length > 0 ? tagRes.stdout : undefined;
+  return { branch, commitSha, tag: await exactTag(worktreePath) };
+}
 
-  return { branch, commitSha, tag };
+async function exactTag(worktreePath: string): Promise<string | undefined> {
+  const result = await runGit(["-C", worktreePath, "describe", "--tags", "--exact-match"]);
+  return result.exitCode === 0 && result.stdout.length > 0 ? result.stdout : undefined;
+}
+
+/**
+ * Reads branch, commit, upstream counts and changes from one `git status`.
+ * `aheadBehind` is absent when the branch has no upstream or its ref is gone.
+ */
+function parseStatus(output: string) {
+  let branch: string | undefined;
+  let commitSha: string | undefined;
+  let aheadBehind: { ahead: number; behind: number } | undefined;
+  let modifiedFiles = 0;
+  let untrackedFiles = 0;
+
+  for (const line of output.split(/\r?\n/)) {
+    if (line.startsWith("# branch.oid ")) {
+      const oid = line.slice("# branch.oid ".length);
+      if (oid !== "(initial)") commitSha = oid;
+    } else if (line.startsWith("# branch.head ")) {
+      const head = line.slice("# branch.head ".length);
+      if (head !== "(detached)") branch = head;
+    } else if (line.startsWith("# branch.ab ")) {
+      const counts = /\+(\d+) -(\d+)$/.exec(line);
+      if (counts) aheadBehind = { ahead: Number(counts[1]), behind: Number(counts[2]) };
+    } else if (line.startsWith("? ")) {
+      untrackedFiles++;
+    } else if (line && !line.startsWith("#")) {
+      modifiedFiles++;
+    }
+  }
+
+  return { branch, commitSha, aheadBehind, modifiedFiles, untrackedFiles };
 }
 
 export async function worktreeAdminRepoPath(worktreePath: string): Promise<string | undefined> {
@@ -658,7 +691,11 @@ export async function worktreeOriginUrl(worktreePath: string): Promise<string | 
   return url || undefined;
 }
 
-export async function inspectWorktree(worktreePath: string): Promise<ObservedWorktree> {
+/** `describeTag` costs one more git process, so only callers that compare or show the tag ask. */
+export async function inspectWorktree(
+  worktreePath: string,
+  options: { describeTag?: boolean } = {},
+): Promise<ObservedWorktree> {
   if (!fs.exists(worktreePath)) {
     return {
       path: worktreePath,
@@ -688,46 +725,30 @@ export async function inspectWorktree(worktreePath: string): Promise<ObservedWor
     };
   }
 
-  const rev = await currentRevision(worktreePath);
-  const statusRes = await runGit(["-C", worktreePath, "status", "--porcelain"]);
+  const [statusResult, tag] = await Promise.all([
+    // Without optional locks a background read never takes the index lock from the user's git.
+    runGit(["-C", worktreePath, "status", "--porcelain=v2", "--branch", "--ahead-behind"], {
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+    }),
+    options.describeTag ? exactTag(worktreePath) : undefined,
+  ]);
+  const status = parseStatus(statusResult.exitCode === 0 ? statusResult.stdout : "");
+  // A checkout whose status fails (a broken index) still has a branch and a commit to report.
+  const { branch, commitSha } =
+    statusResult.exitCode === 0 ? status : await currentRevision(worktreePath);
 
-  let modifiedFiles = 0;
-  let untrackedFiles = 0;
+  let aheadCount = status.aheadBehind?.ahead ?? 0;
+  let behindCount = status.aheadBehind?.behind ?? 0;
 
-  if (statusRes.exitCode === 0 && statusRes.stdout.length > 0) {
-    const lines = statusRes.stdout.split(/\r?\n/).filter(Boolean);
-    for (const line of lines) {
-      if (line.startsWith("??")) {
-        untrackedFiles++;
-      } else {
-        modifiedFiles++;
-      }
-    }
-  }
-
-  let aheadCount = 0;
-  let behindCount = 0;
-
-  if (rev.branch) {
-    // Check ahead/behind against upstream or origin/<branch>
-    let countRes = await runGit([
+  if (!status.aheadBehind && commitSha && branch) {
+    const countRes = await runGit([
       "-C",
       worktreePath,
       "rev-list",
       "--left-right",
       "--count",
-      "@{upstream}...HEAD",
+      `origin/${branch}...HEAD`,
     ]);
-    if (countRes.exitCode !== 0) {
-      countRes = await runGit([
-        "-C",
-        worktreePath,
-        "rev-list",
-        "--left-right",
-        "--count",
-        `origin/${rev.branch}...HEAD`,
-      ]);
-    }
 
     if (countRes.exitCode === 0 && countRes.stdout.length > 0) {
       const parts = countRes.stdout.split(/\s+/);
@@ -748,7 +769,7 @@ export async function inspectWorktree(worktreePath: string): Promise<ObservedWor
       ]);
       if (localOnly.exitCode === 0) aheadCount = Number.parseInt(localOnly.stdout, 10) || 0;
     }
-  } else if (rev.commitSha) {
+  } else if (!branch && commitSha) {
     // A detached HEAD has no upstream: its local commits are the ones no
     // branch, tag or remote reaches, and a checkout would leave them behind.
     const countRes = await runGit([
@@ -769,10 +790,10 @@ export async function inspectWorktree(worktreePath: string): Promise<ObservedWor
     path: worktreePath,
     exists: true,
     isGitWorktree: true,
-    currentRevision: rev,
-    isDirty: modifiedFiles > 0 || untrackedFiles > 0,
-    modifiedFiles,
-    untrackedFiles,
+    currentRevision: { branch, commitSha, tag },
+    isDirty: status.modifiedFiles > 0 || status.untrackedFiles > 0,
+    modifiedFiles: status.modifiedFiles,
+    untrackedFiles: status.untrackedFiles,
     aheadCount,
     behindCount,
   };

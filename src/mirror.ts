@@ -439,21 +439,22 @@ export async function list(
     canonicalPrefix: input.canonicalPrefix,
   });
   const worktreePaths = await findRepoWorktrees(checkoutsPath, deps);
-  const items: MirrorListItem[] = [];
-
-  for (const wtPath of worktreePaths) {
-    const observed = await deps.git.inspectWorktree(wtPath);
-    items.push({
+  const items = await mapWithConcurrency(worktreePaths, INSPECT_CONCURRENCY, async (wtPath) => {
+    const [observed, sourceUrl] = await Promise.all([
+      deps.git.inspectWorktree(wtPath),
+      deps.git.worktreeOriginUrl(wtPath),
+    ]);
+    return {
       name: basename(wtPath),
       branch: observed.currentRevision.branch || "unknown",
       commitSha: observed.currentRevision.commitSha,
       path: wtPath,
-      sourceUrl: await deps.git.worktreeOriginUrl(wtPath),
+      sourceUrl,
       isClean: !observed.isDirty,
       ahead: observed.aheadCount,
       behind: observed.behindCount,
-    });
-  }
+    };
+  });
 
   return items.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -511,6 +512,9 @@ function firstLine(message: string): string {
     .filter(Boolean);
   return lines.find((line) => /^(fatal|error):/.test(line)) ?? lines[0] ?? message;
 }
+
+/** Checkouts read at once when listing state; more of them stopped helping in measurements. */
+export const INSPECT_CONCURRENCY = 8;
 
 /** Runs fn over items with bounded concurrency while preserving input order. */
 export async function mapWithConcurrency<T, R>(
