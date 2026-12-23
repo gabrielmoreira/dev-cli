@@ -92,3 +92,16 @@ it("keeps the other sections when one fails", async () => {
     await writeFile(registry, original);
   }
 });
+
+it("lists the features a tool can rely on, with no root needed", async () => {
+  const proc = Bun.spawn(["bun", "run", cliPath, "capabilities", "--json"], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    stdout: "pipe",
+  });
+
+  expect(await proc.exited).toBe(0);
+  const data = JSON.parse(await new Response(proc.stdout).text());
+  expect(data).toMatchObject({ schemaVersion: 1, snapshot: { schemaVersion: 1 } });
+  expect(data.features).toEqual(expect.arrayContaining(["snapshot", "ws-touch", "launchers"]));
+  expect(data.launchers).toEqual(["terminal", "tern", "herdr"]);
+});

@@ -134,32 +134,33 @@ Developer CLI & Workspace Engine
 | `--non-interactive` | boolean | Never prompt; a missing value is an error naming the flag. Default under CI or a coding agent |
 | `--ws <value>`      | string  | Target workspace name                                                                         |
 
-| Subcommand       | Description                                                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `dev init`       | Create or update a dev root; with no arguments, walk you through providers                                             |
-| `dev ls`         | List your workspaces                                                                                                   |
-| `dev status`     | Compare each mount with the plan in ws.md                                                                              |
-| `dev update`     | Converge mounts to ws.md: create missing ones, fix revisions, fast-forward clean ones                                  |
-| `dev use`        | Switch active dev root environment or update global default                                                            |
-| `dev go`         | Select a workspace and print its path for shell navigation                                                             |
-| `dev start`      | Start or focus OMP for a dev workspace                                                                                 |
-| `dev current`    | Show which dev root is active and why                                                                                  |
-| `dev roots`      | List registered dev root environments from ~/.dev.toml                                                                 |
-| `dev root`       | Register, select, and unregister dev roots                                                                             |
-| `dev provider`   | Manage explicit remote providers in dev.yaml                                                                           |
-| `dev ws`         | Manage task-oriented multi-repo workspaces                                                                             |
-| `dev mirror`     | Keep reference copies of repositories for reading and search                                                           |
-| `dev sync`       | In a workspace, update it; elsewhere, refresh repository lists, pull requests and work items from your providers       |
-| `dev pr`         | Inspect and cache pull requests                                                                                        |
-| `dev wi`         | Inspect and cache work items                                                                                           |
-| `dev label`      | Group repositories under labels: see, add, edit, rename, and remove them. Some labels keep their repositories mirrored |
-| `dev doctor`     | Inspect runtime environment, dependencies, and git configuration                                                       |
-| `dev hardware`   | Inspect hardware capabilities and recommend local LLM tiers                                                            |
-| `dev shell-init` | Generate shell wrapper functions for bash, zsh, fish, or powershell                                                    |
-| `dev qmd`        | Index labeled repositories with QMD and search them                                                                    |
-| `dev workset`    | Manage reusable repository worksets                                                                                    |
-| `dev skill`      | Print the instructions for an agent operating a dev root                                                               |
-| `dev snapshot`   | Read roots, workspaces, mirrors and status at once, for tools                                                          |
+| Subcommand         | Description                                                                                                            |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `dev init`         | Create or update a dev root; with no arguments, walk you through providers                                             |
+| `dev ls`           | List your workspaces                                                                                                   |
+| `dev status`       | Compare each mount with the plan in ws.md                                                                              |
+| `dev update`       | Converge mounts to ws.md: create missing ones, fix revisions, fast-forward clean ones                                  |
+| `dev use`          | Switch active dev root environment or update global default                                                            |
+| `dev go`           | Select a workspace and print its path for shell navigation                                                             |
+| `dev start`        | Start or focus OMP for a dev workspace                                                                                 |
+| `dev current`      | Show which dev root is active and why                                                                                  |
+| `dev roots`        | List registered dev root environments from ~/.dev.toml                                                                 |
+| `dev root`         | Register, select, and unregister dev roots                                                                             |
+| `dev provider`     | Manage explicit remote providers in dev.yaml                                                                           |
+| `dev ws`           | Manage task-oriented multi-repo workspaces                                                                             |
+| `dev mirror`       | Keep reference copies of repositories for reading and search                                                           |
+| `dev sync`         | In a workspace, update it; elsewhere, refresh repository lists, pull requests and work items from your providers       |
+| `dev pr`           | Inspect and cache pull requests                                                                                        |
+| `dev wi`           | Inspect and cache work items                                                                                           |
+| `dev label`        | Group repositories under labels: see, add, edit, rename, and remove them. Some labels keep their repositories mirrored |
+| `dev doctor`       | Inspect runtime environment, dependencies, and git configuration                                                       |
+| `dev hardware`     | Inspect hardware capabilities and recommend local LLM tiers                                                            |
+| `dev shell-init`   | Generate shell wrapper functions for bash, zsh, fish, or powershell                                                    |
+| `dev qmd`          | Index labeled repositories with QMD and search them                                                                    |
+| `dev workset`      | Manage reusable repository worksets                                                                                    |
+| `dev skill`        | Print the instructions for an agent operating a dev root                                                               |
+| `dev snapshot`     | Read roots, workspaces, mirrors and status at once, for tools                                                          |
+| `dev capabilities` | List the features this dev offers to tools that drive it                                                               |
 
 ## `dev init`
 
@@ -1387,3 +1388,13 @@ Read roots, workspaces, mirrors and status at once, for tools
 | `--sections <value>` | string  | Comma-separated sections to read: roots, workspaces, mirrors, status (default: all) |
 | `--root <value>`     | string  | Explicit dev root directory                                                         |
 | `--json`             | boolean | Output in structured JSON format                                                    |
+
+## `dev capabilities`
+
+List the features this dev offers to tools that drive it
+
+**Usage:** `dev capabilities [--json]`
+
+| Argument | Type    | Description                      |
+| -------- | ------- | -------------------------------- |
+| `--json` | boolean | Output in structured JSON format |

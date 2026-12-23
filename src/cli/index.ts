@@ -27,6 +27,7 @@ import { type AmbientContext, detectAgentContext, getAmbient, setAmbient } from 
 import { AGENT_RESOURCES, HELP_NEXT_STEPS, renderAgentResources } from "../agentGuide.ts";
 import { skillCommand } from "./skill.ts";
 import { snapshotCommand } from "./snapshot.ts";
+import { capabilitiesCommand } from "./capabilities.ts";
 import { detectWorkspaceFromCwd, WorkspaceError } from "../ws.ts";
 import { ui } from "../ui.ts";
 import {
@@ -61,6 +62,7 @@ export const COMMAND_GROUPS: readonly { title: string; commands: readonly string
       "hardware",
       "skill",
       "snapshot",
+      "capabilities",
     ],
   },
 ];
@@ -467,6 +469,7 @@ export const mainCommand = defineCommand({
     workset: worksetCommand,
     skill: skillCommand,
     snapshot: snapshotCommand,
+    capabilities: capabilitiesCommand,
   },
 });
 
