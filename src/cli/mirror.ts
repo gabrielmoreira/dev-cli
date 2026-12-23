@@ -573,7 +573,7 @@ export const mirrorFilesCommand = defineCommand({
   args: {
     mirror: {
       type: "positional",
-      description: "Mirror name, as dev mirror ls shows it",
+      description: "Mirror name, as dev mirror ls shows it; owner/name when two share it",
       required: true,
     },
     path: {

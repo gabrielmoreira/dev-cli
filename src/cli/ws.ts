@@ -2460,7 +2460,7 @@ export const wsTouchCommand = defineCommand({
 
     try {
       existingWorkspacePath(config, workspace.value);
-      await ws.recordUse({ root: config.root, workspaceName: workspace.value });
+      await ws.markUsed({ root: config.root, workspaceName: workspace.value });
       ui.result({
         data: { workspace: workspace.value },
         json: args.json,

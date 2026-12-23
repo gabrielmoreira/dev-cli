@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import pLimit from "p-limit";
 import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import * as fs from "./fs.ts";
 import * as git from "./git.ts";
@@ -1103,7 +1104,7 @@ export interface WorkspaceStatusAllResult {
   errors: Array<{ workspace: string; code: string; message: string }>;
 }
 
-/** Workspaces inspected at once; each one already inspects its mounts in parallel. */
+/** Workspaces read at once; their mounts share one inspection limit. */
 const STATUS_ALL_CONCURRENCY = 4;
 
 /** Every workspace's status in one call. One failing workspace never hides the others. */
@@ -1113,10 +1114,21 @@ export async function statusAll(
 ): Promise<WorkspaceStatusAllResult> {
   const result: WorkspaceStatusAllResult = { status: {}, errors: [] };
   const workspaces = await list(input, deps);
+  const limit = pLimit(INSPECT_CONCURRENCY);
+  const shared: WorkspaceDeps = {
+    ...deps,
+    git: {
+      ...deps.git,
+      inspectWorktree: (...args) => limit(() => deps.git.inspectWorktree(...args)),
+    },
+  };
   const settled = await mapWithConcurrency(workspaces, STATUS_ALL_CONCURRENCY, async (item) => {
     if (item.error) return { item, error: item.error };
     try {
-      return { item, value: await status({ ...input, workspaceName: basename(item.path) }, deps) };
+      return {
+        item,
+        value: await status({ ...input, workspaceName: basename(item.path) }, shared),
+      };
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
       return {
@@ -2483,31 +2495,36 @@ export function resolveWorkspacePath(input: {
   );
 }
 
-/** Records rebuildable navigation history without failing the successful command. */
-export async function recordUse(
+/** Marks a workspace as just used; `recordUse` is the form for commands with another job. */
+export async function markUsed(
   input: { root: string; workspaceName: string },
   deps: WorkspaceDeps = defaultDeps,
 ): Promise<void> {
-  try {
-    const recentPath = recentWorkspacesPath({ root: input.root });
-    await deps.fs.ensureDir(dirname(recentPath));
-    await deps.fs.withFileLock(recentPath, async () => {
-      let recent: Record<string, unknown> = {};
-      if (deps.fs.exists(recentPath)) {
-        try {
-          const parsed: unknown = JSON.parse(await deps.fs.readText(recentPath));
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            recent = parsed as Record<string, unknown>;
-          }
-        } catch {
-          // Missing or corrupt rebuildable state means no history.
+  const recentPath = recentWorkspacesPath({ root: input.root });
+  await deps.fs.ensureDir(dirname(recentPath));
+  await deps.fs.withFileLock(recentPath, async () => {
+    let recent: Record<string, unknown> = {};
+    if (deps.fs.exists(recentPath)) {
+      try {
+        const parsed: unknown = JSON.parse(await deps.fs.readText(recentPath));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          recent = parsed as Record<string, unknown>;
         }
+      } catch {
+        // Missing or corrupt rebuildable state means no history.
       }
-      await deps.fs.writeTextAtomic(
-        recentPath,
-        `${JSON.stringify({ ...recent, [input.workspaceName]: new Date().toISOString() }, null, 2)}\n`,
-      );
-    });
+    }
+    await deps.fs.writeTextAtomic(
+      recentPath,
+      `${JSON.stringify({ ...recent, [input.workspaceName]: new Date().toISOString() }, null, 2)}\n`,
+    );
+  });
+}
+
+/** Records rebuildable navigation history without failing the successful command. */
+export async function recordUse(input: { root: string; workspaceName: string }): Promise<void> {
+  try {
+    await markUsed(input);
   } catch {
     // History is optional; lock or IO failures must not block navigation.
   }

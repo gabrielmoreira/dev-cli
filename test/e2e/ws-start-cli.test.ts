@@ -347,4 +347,16 @@ describe("dev ws start CLI", () => {
     const recent = JSON.parse(await fs.readText(recentPath));
     expect(Object.keys(recent)).toEqual(exitCode === 0 ? [name] : []);
   });
+
+  it("touch fails when it could not record the use", async () => {
+    const recentPath = join(tempRoot, ".dev", "state", "recent.json");
+    await rm(recentPath, { recursive: true, force: true });
+    await fs.ensureDir(recentPath);
+    const proc = Bun.spawn(
+      ["bun", "run", cliPath, "ws", "touch", "payment-fix", "--root", tempRoot, "--json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await proc.exited).toBe(1);
+    expect(await new Response(proc.stdout).text()).not.toContain('"workspace"');
+  });
 });

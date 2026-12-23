@@ -79,6 +79,7 @@ Retry marks failures the same command may get past by running again later; the J
 | `LAUNCHER_SESSION_UNSUPPORTED` | 2    |       | dev ws start <workspace> --in herdr --session <name>                                      |
 | `MANIFEST_NOT_FOUND`           | 1    |       | dev ls                                                                                    |
 | `MIRROR_ADMIN_MISSING`         | 1    |       | dev mirror ls                                                                             |
+| `MIRROR_AMBIGUOUS`             | 1    |       | dev mirror ls                                                                             |
 | `MIRROR_NOT_FOUND`             | 1    |       | dev mirror ls                                                                             |
 | `MIRROR_PATH_COLLISION`        | 3    |       | git -C "<path>" status                                                                    |
 | `MOUNT_ALREADY_DECLARED`       | 3    |       | dev ws status                                                                             |
@@ -839,7 +840,7 @@ List one folder of a mirror, a page at a time, for tools that browse it
 
 | Argument           | Type       | Description                                                                        |
 | ------------------ | ---------- | ---------------------------------------------------------------------------------- |
-| `mirror`           | positional | Mirror name, as dev mirror ls shows it Required.                                   |
+| `mirror`           | positional | Mirror name, as dev mirror ls shows it; owner/name when two share it Required.     |
 | `path`             | positional | Folder inside the mirror, relative to it or absolute; the mirror folder by default |
 | `--offset <value>` | string     | First entry to list (0-based)                                                      |
 | `--limit <value>`  | string     | Entries per page, 1 to 500                                                         |

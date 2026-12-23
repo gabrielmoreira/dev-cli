@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cpus } from "node:os";
 import pLimit from "p-limit";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import * as fs from "./fs.ts";
 import * as git from "./git.ts";
 export {
@@ -425,16 +425,29 @@ export interface MirrorEntry {
   sourceUrl?: string;
 }
 
-/** The folder of mirror `name`, found on disk without running git. */
+/**
+ * The folder of mirror `name`, found on disk without running git. Mirrors of two owners may share
+ * a name, so the folders above it may be given too: `owner/name`.
+ */
 export async function findPath(
   input: { root: string; canonicalPrefix?: string; name: string },
   deps: MirrorDeps = defaultDeps,
 ): Promise<string> {
-  const paths = await findRepoWorktrees(
-    checkoutsDir({ root: input.root, canonicalPrefix: input.canonicalPrefix }),
-    deps,
+  const base = checkoutsDir({ root: input.root, canonicalPrefix: input.canonicalPrefix });
+  const paths = await findRepoWorktrees(base, deps);
+  const places = paths.map((path) => relative(base, path).replaceAll("\\", "/"));
+  const matches = places.flatMap((place, index) =>
+    `/${place}`.endsWith(`/${input.name}`) ? [index] : [],
   );
-  const found = paths.find((path) => basename(path) === input.name);
+  if (matches.length > 1) {
+    const candidates = matches.map((index) => places[index]!).sort();
+    throw new CanonicalMirrorError(
+      "MIRROR_AMBIGUOUS",
+      `Several mirrors are named '${input.name}': ${candidates.join(", ")}. Use one of these.`,
+      { kind: "mirror", value: input.name, candidates },
+    );
+  }
+  const found = matches.length === 1 ? paths[matches[0]!] : undefined;
   if (!found)
     throw new CanonicalMirrorError("MIRROR_NOT_FOUND", `Mirror '${input.name}' does not exist.`, {
       kind: "mirror",
@@ -569,7 +582,12 @@ export async function mapWithConcurrency<T, R>(
   fn: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
   const limit = pLimit(Math.max(1, Math.min(Math.floor(concurrency), items.length || 1)));
-  return await Promise.all(items.map((item, index) => limit(() => fn(item, index))));
+  try {
+    return await Promise.all(items.map((item, index) => limit(() => fn(item, index))));
+  } finally {
+    // After a failure nobody waits for the rest, so it is not started.
+    limit.clearQueue();
+  }
 }
 
 export async function sync(
