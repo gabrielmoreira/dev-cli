@@ -156,6 +156,26 @@ describe("mirror sync after an admin repository was lost", () => {
     expect(await fs.readText(join(path, "app.txt"))).toBe("two");
   }, 60_000);
 
+  it("stashes only the local edits when the checkout is older than the local copy", async () => {
+    await fs.writeText(join(seed, "other.txt"), "old");
+    await commit("three");
+    await push("HEAD:main");
+    const { path } = await mirror.ensure({ root, source: remote });
+    await fs.writeText(join(seed, "other.txt"), "new");
+    await run(seed, "add", ".");
+    await run(seed, "commit", "-m", "four");
+    await push("HEAD:main");
+    await git.fetchMirror({ mirrorPath: gitPoolPath({ root, source: remote }) });
+    await fs.writeText(join(path, "app.txt"), "my edit");
+    await loseAdmin(path);
+
+    const result = await sync();
+
+    const { stashSha } = result.stashed[0]!;
+    expect(await run(path, "diff", "--name-only", `${stashSha}^`, stashSha)).toBe("app.txt");
+    expect(await fs.readText(join(path, "other.txt"))).toBe("new");
+  }, 60_000);
+
   it("relinks a checkout whose admin was already recreated for another branch", async () => {
     const main = await mirror.ensure({ root, source: remote });
     await loseAdmin(main.path);

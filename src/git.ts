@@ -1,3 +1,4 @@
+import pLimit from "p-limit";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { canonicalAdminRepoPath, gitPoolPath, workspaceAdminRepoPath } from "./paths.ts";
@@ -579,29 +580,49 @@ export async function adoptWorktree(options: AdoptWorktreeOptions): Promise<void
   await runGit(["-C", options.mountPath, "read-tree", "HEAD"]);
 }
 
+/** How far back a checkout with local edits is looked for; each commit costs one git process. */
+const NEAREST_COMMIT_SEARCH = 200;
+
 /**
  * Moves a checkout just adopted at its branch tip to the commit its files came from, so an older
- * checkout is not mistaken for local edits. No commit of the branch has these files: nothing moves.
+ * checkout is not mistaken for local edits. With edits in it no commit matches exactly, so it takes the
+ * recent one with the fewest different files.
  */
 export async function matchCheckoutToHistory(worktreePath: string): Promise<void> {
   const gitDir = await worktreeGitDir(worktreePath);
   if (!gitDir) return;
   const inWorktree = (...args: string[]) => ["-C", worktreePath, ...args];
-  const history = await readGit(inWorktree("log", "--format=%T %H", "HEAD"));
+  const history = (await readGit(inWorktree("log", "--format=%T %H", "HEAD"))).stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ") as [tree: string, commit: string]);
+  const moveTo = (commit: string) =>
+    requireGit(inWorktree("reset", "--quiet", "--mixed", commit), "Git reset failed.");
   const indexPath = join(gitDir, "index.match");
   const env = { GIT_INDEX_FILE: indexPath };
   try {
-    // Everything here, then without the files git does not track.
-    for (const scope of ["--all", "--update"]) {
+    let files = "";
+    // Without the files git does not track, then with them: an older commit may have had them.
+    for (const scope of ["--update", "--all"]) {
       await fs.copyFile(join(gitDir, "index"), indexPath);
       await requireGit(inWorktree("add", scope), "Git could not read the files.", { env });
-      const tree = await requireGit(inWorktree("write-tree"), "Git write-tree failed.", { env });
-      const match = history.stdout.split("\n").find((line) => line.startsWith(`${tree} `));
-      if (!match) continue;
-      const commit = match.slice(tree.length + 1).trim();
-      await requireGit(inWorktree("reset", "--quiet", "--mixed", commit), "Git reset failed.");
-      return;
+      files = await requireGit(inWorktree("write-tree"), "Git write-tree failed.", { env });
+      const match = history.find(([tree]) => tree === files);
+      if (match) return void (await moveTo(match[1]));
     }
+    const limit = pLimit(8);
+    const distances = await Promise.all(
+      history.slice(0, NEAREST_COMMIT_SEARCH).map(([tree, commit]) =>
+        limit(async () => {
+          const args = inWorktree("diff-tree", "-r", "--name-only", files, tree);
+          const changed = await requireGit(args, "Git could not compare the files.");
+          return { commit, count: changed.split("\n").length };
+        }),
+      ),
+    );
+    // Sorting keeps the order of equals: the newest commit wins.
+    const nearest = distances.toSorted((one, other) => one.count - other.count)[0];
+    if (nearest) await moveTo(nearest.commit);
   } finally {
     await fs.removeFile(indexPath);
   }

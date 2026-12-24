@@ -1329,10 +1329,7 @@ export const wsStatusCommand = defineCommand({
         resolveExtraHeader: (source) => resolveExtraHeader(config, source),
       });
       warnHealFailures([result]);
-      for (const failure of result.refreshFailures ?? [])
-        ui.warn(
-          `⚠ could not fetch ${failure.source}, compared with its last fetch: ${decisiveLine(failure.message)}`,
-        );
+      warnRefreshFailures(result);
 
       ui.result({
         data: result,
@@ -1381,6 +1378,13 @@ export const wsStatusCommand = defineCommand({
   },
 });
 
+function warnRefreshFailures(status: ws.WorkspaceStatusResult, prefix = ""): void {
+  for (const { source, message } of status.refreshFailures ?? [])
+    ui.warn(
+      `⚠ ${prefix}could not fetch ${source}, compared with its last fetch: ${decisiveLine(message)}`,
+    );
+}
+
 async function statusAllWorkspaces(
   args: { workspace?: string; ws?: string; refresh?: boolean; offline?: boolean; json?: boolean },
   config: RuntimeConfig,
@@ -1400,6 +1404,8 @@ async function statusAllWorkspaces(
       resolveExtraHeader: (source) => resolveExtraHeader(config, source),
     });
     warnHealFailures(Object.values(result.status));
+    for (const [name, status] of Object.entries(result.status))
+      warnRefreshFailures(status, `${name}: `);
     ui.result({
       data: result,
       json: args.json,

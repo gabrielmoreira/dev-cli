@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { runCli } from "../../src/cli";
 import type { BatchError } from "../../src/failures";
 import * as fs from "../../src/fs";
-import { runGit } from "../../src/git";
+import { runGit, worktreeAdminRepoPath } from "../../src/git";
 import * as mirror from "../../src/mirror";
+import { gitPoolPath } from "../../src/paths";
 import * as ws from "../../src/ws";
 
 let base: string;
@@ -242,6 +243,35 @@ describe("adding several repositories in one command", () => {
     expect(JSON.parse(out).mountName).toBe("a");
   });
 
+  test("ws add of several still restores the lost objects of a mount already there", async () => {
+    await ws.init({ root, name: "task" });
+    await ws.add({ root, workspaceName: "task", source: remote("a"), path: "a" });
+    const pool = gitPoolPath({ root, source: remote("a") });
+    const mount = join(root, "ws", "task", "a");
+    await fs.removeDir((await worktreeAdminRepoPath(mount))!);
+    await fs.removeDir(pool);
+
+    const { exit } = await cli("ws", "add", remote("b"), remote("c"), "--ws", "task", "--json");
+
+    expect(exit).toBe(0);
+    expect(fs.exists(pool)).toBe(true);
+    expect(await git(mount, "status", "--porcelain")).toBe("");
+  });
+
+  test("ws add keeps the first of two repositories that want the same folder", async () => {
+    await ws.init({ root, name: "task" });
+    const twin = join(base, "other", "a.git");
+    await git(base, "clone", "-q", "--bare", remote("a"), twin);
+
+    const { exit, err } = await cli("ws", "add", remote("a"), twin, "--ws", "task", "--json");
+
+    expect(exit).not.toBe(0);
+    expect(JSON.parse(err).error.mounts).toEqual([expect.objectContaining({ mountName: "a" })]);
+    expect(await git(join(root, "ws", "task", "a"), "remote", "get-url", "origin")).toBe(
+      remote("a"),
+    );
+  });
+
   test("ws add refuses a flag meant for one repository before adding any", async () => {
     await ws.init({ root, name: "task" });
     const { exit, err } = await cli(
@@ -336,6 +366,8 @@ describe("reading state when one repository is broken", () => {
     ]);
     const text = await cli("ws", "status", "task", "--refresh");
     expect(text.out + text.err).toMatch(/could not fetch .*b\.git/);
+    const all = await cli("ws", "status", "--all", "--refresh");
+    expect(all.out + all.err).toMatch(/task: could not fetch .*b\.git/);
   });
 });
 

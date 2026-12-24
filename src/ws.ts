@@ -1633,7 +1633,11 @@ export async function addAll(
   }
   const shared: WorkspaceDeps = {
     ...deps,
-    git: { ...deps.git, ensureMirror: async (options) => await clones.get(options.source)! },
+    git: {
+      ...deps.git,
+      // Adding also restores a lost pool of the mounts already there, which is not cloned above.
+      ensureMirror: (options) => clones.get(options.source) ?? deps.git.ensureMirror(options),
+    },
   };
   const mounts: WorkspaceAddResult[] = [];
   const failed = [...failures];
