@@ -1,4 +1,5 @@
 import type { AdoPullRequest, AzureDevOpsClient } from "./ado";
+import type { GitHubClient, GitHubRawPullRequest } from "./github";
 import * as cache from "./cache";
 import type { PullRequestRecord } from "./cache";
 
@@ -320,36 +321,189 @@ export async function refreshProjectPullRequests(
     ),
   ];
 
-  const byProjectRepository = new Map<
-    string,
-    { project: string; repository: string; records: PullRequestRecord[] }
-  >();
-  for (const record of records) {
-    const project = record.project ?? "unknown";
-    const key = `${record.tenant}/${project}/${record.repository}`;
-    const group = byProjectRepository.get(key);
-    if (group) group.records.push(record);
-    else
-      byProjectRepository.set(key, { project, repository: record.repository, records: [record] });
-  }
-  for (const { project, repository, records: incoming } of byProjectRepository.values()) {
-    const existing = await deps.cache.readPullRequests({
+  // Only an open-only query for everyone's pull requests proves that a missing one was
+  // closed, and only where the provider limit did not cut the answer.
+  const complete = new Set(
+    scopes
+      .filter((scope) => !truncatedProjects.includes(scope ?? "all projects"))
+      .map((scope) => scope?.toLowerCase()),
+  );
+  await savePullRequests(
+    {
       root: input.root,
       tenant: input.tenant,
-      repo: repository,
-      project,
-    });
+      records,
+      covered:
+        status === "active" && !input.mine
+          ? (record) => complete.has(undefined) || complete.has(record.project?.toLowerCase())
+          : undefined,
+    },
+    deps,
+  );
+
+  records.sort((a, b) => b.id - a.id);
+  return { records: filterByStatus(records, input.status), truncatedProjects };
+}
+
+/**
+ * Merges a provider answer into the cache files of its repositories. `covered` names the
+ * records the answer speaks for: one saved as open and absent from it was closed since,
+ * so it is dropped, also when its repository has no pull request left.
+ */
+async function savePullRequests(
+  input: {
+    root: string;
+    tenant: string;
+    records: PullRequestRecord[];
+    covered?: (record: PullRequestRecord) => boolean;
+  },
+  deps: PrDeps,
+): Promise<void> {
+  interface RepositoryRecords {
+    project: string;
+    repository: string;
+    saved: PullRequestRecord[];
+    incoming: PullRequestRecord[];
+    stale: boolean;
+  }
+  const repositories = new Map<string, RepositoryRecords>();
+  const repositoryOf = (record: PullRequestRecord): RepositoryRecords => {
+    const project = record.project ?? "unknown";
+    const key = `${project}/${record.repository}`;
+    let entry = repositories.get(key);
+    if (!entry) {
+      entry = { project, repository: record.repository, saved: [], incoming: [], stale: false };
+      repositories.set(key, entry);
+    }
+    return entry;
+  };
+  for (const record of input.records) repositoryOf(record).incoming.push(record);
+  const cached = input.covered
+    ? await deps.cache.loadAllCachedPullRequests(input.root, input.tenant)
+    : (
+        await Promise.all(
+          [...repositories.values()].map(({ project, repository }) =>
+            deps.cache.readPullRequests({
+              root: input.root,
+              tenant: input.tenant,
+              repo: repository,
+              project,
+            }),
+          ),
+        )
+      ).flat();
+  for (const record of cached) {
+    const entry = repositoryOf(record);
+    if (record.status === "open" && input.covered?.(record)) entry.stale = true;
+    else entry.saved.push(record);
+  }
+  for (const { project, repository, saved, incoming, stale } of repositories.values()) {
+    if (incoming.length === 0 && !stale) continue;
     await deps.cache.writePullRequests({
       root: input.root,
       tenant: input.tenant,
       repo: repository,
       project,
-      records: mergePullRequestRecords(existing, incoming),
+      records: mergePullRequestRecords(saved, incoming),
     });
   }
+}
 
-  records.sort((a, b) => b.id - a.id);
-  return { records: filterByStatus(records, input.status), truncatedProjects };
+/** GitHub search returns at most this many results for one query. */
+export const GITHUB_PULL_REQUEST_LIMIT = 1000;
+
+/** GitHub search qualifiers for a canonical status; completed means merged. */
+function mapCanonicalToGitHubSearch(status: PullRequestStatusFilter | undefined): string {
+  if (status === "open") return "is:open";
+  if (status === "completed") return "is:merged";
+  if (status === "abandoned") return "is:closed is:unmerged";
+  if (status === "closed") return "is:closed";
+  return "";
+}
+
+export function normalizeGitHubPullRequest(
+  raw: GitHubRawPullRequest,
+  repository: { tenant: string; owner: string; name: string },
+  syncedAt: string = new Date().toISOString(),
+): PullRequestRecord {
+  const createdAt = raw.created_at ?? "";
+  return {
+    id: raw.number,
+    title: raw.title,
+    description: raw.body || "",
+    status: raw.state === "open" ? "open" : raw.merged_at ? "completed" : "abandoned",
+    sourceBranch: raw.head?.ref ?? "",
+    targetBranch: raw.base?.ref ?? "",
+    author: raw.user?.login ?? "unknown",
+    url:
+      raw.html_url ??
+      `https://github.com/${repository.owner}/${repository.name}/pull/${raw.number}`,
+    createdAt,
+    updatedAt: raw.updated_at ?? createdAt,
+    isDraft: Boolean(raw.draft),
+    repository: repository.name,
+    // Like the repository inventory: on GitHub the owner takes the project's place.
+    project: repository.owner,
+    tenant: repository.tenant,
+    syncedAt,
+  };
+}
+
+/** Reads the pull requests of one GitHub owner, or of one of its repositories, and saves them. */
+export async function refreshGitHubPullRequests(
+  input: {
+    root: string;
+    tenant: string;
+    owner: string;
+    /** One repository; omitted reads every repository of the owner. */
+    repository?: string;
+    mine: boolean;
+    status?: PullRequestStatusFilter;
+    client: Pick<GitHubClient, "searchPullRequests">;
+    now?: () => string;
+  },
+  deps: PrDeps = defaultDeps,
+): Promise<{ records: PullRequestRecord[]; truncated: boolean }> {
+  const scope = input.repository
+    ? `repo:${input.owner}/${input.repository}`
+    : `user:${input.owner}`;
+  const base = ["is:pr", scope, mapCanonicalToGitHubSearch(input.status), "sort:created-desc"]
+    .filter(Boolean)
+    .join(" ");
+  // "Mine" is what I wrote or what waits for my review: two provider queries.
+  const queries = input.mine ? [`${base} author:@me`, `${base} review-requested:@me`] : [base];
+  const syncedAt = input.now ? input.now() : new Date().toISOString();
+  const answers = await Promise.all(queries.map((query) => input.client.searchPullRequests(query)));
+  const truncated = answers.some((answer) => answer.total > GITHUB_PULL_REQUEST_LIMIT);
+  const byUrl = new Map<string, PullRequestRecord>();
+  for (const { repository, pullRequest } of answers.flatMap((answer) => answer.items)) {
+    const record = normalizeGitHubPullRequest(
+      pullRequest,
+      { tenant: input.tenant, owner: repository.owner, name: repository.name },
+      syncedAt,
+    );
+    byUrl.set(`${record.repository}/${record.id}`, record);
+  }
+  const records = [...byUrl.values()];
+  const wanted = input.repository?.toLowerCase();
+  const complete = input.status === "open" && !input.mine && !truncated;
+  await savePullRequests(
+    {
+      root: input.root,
+      tenant: input.tenant,
+      records,
+      covered: complete
+        ? (record) => !wanted || record.repository.toLowerCase() === wanted
+        : undefined,
+    },
+    deps,
+  );
+  return { records, truncated };
+}
+
+/** Newest first across providers, whose ids do not compare with each other. */
+export function compareNewestFirst(left: PullRequestRecord, right: PullRequestRecord): number {
+  return right.createdAt.localeCompare(left.createdAt) || right.id - left.id;
 }
 
 /**

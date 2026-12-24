@@ -309,22 +309,26 @@ export function createAzureDevOps(options: CreateAzureDevOpsOptions): AzureDevOp
     }
   }
 
-  /** Reads newest-first pages until the provider runs out or `limit` is reached. */
+  /**
+   * Reads newest-first pages until one comes back empty or `limit` is reached. Azure
+   * DevOps cuts a page first and hides unreadable pull requests after, so a short page
+   * is not the last one, and $skip counts positions rather than what was returned.
+   */
   async function readPullRequestPages(
     path: string,
     query: URLSearchParams,
     limit?: number,
   ): Promise<AdoPullRequest[]> {
     const results: AdoPullRequest[] = [];
-    while (limit === undefined || results.length < limit) {
-      const top = Math.min(PULL_REQUEST_PAGE_SIZE, (limit ?? Infinity) - results.length);
-      query.set("$top", String(top));
-      query.set("$skip", String(results.length));
+    for (let skip = 0; limit === undefined || results.length < limit;) {
+      query.set("$top", String(PULL_REQUEST_PAGE_SIZE));
+      query.set("$skip", String(skip));
       const page = (await request<{ value?: AdoPullRequest[] }>(`${path}?${query}`)).value ?? [];
+      if (page.length === 0) break;
       results.push(...page);
-      if (page.length < top) break;
+      skip += PULL_REQUEST_PAGE_SIZE;
     }
-    return results;
+    return limit === undefined ? results : results.slice(0, limit);
   }
 
   return {

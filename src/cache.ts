@@ -269,8 +269,12 @@ export async function readPullRequestSelection(
   return records;
 }
 
-export async function loadAllCachedPullRequests(root: string): Promise<PullRequestRecord[]> {
-  const baseDir = prsCacheDir({ root });
+/** Every saved pull request, or those of one tenant. */
+export async function loadAllCachedPullRequests(
+  root: string,
+  tenant?: string,
+): Promise<PullRequestRecord[]> {
+  const baseDir = prsCacheDir({ root, segments: tenant?.split("/").filter(Boolean) });
   if (!existsSync(baseDir)) {
     return [];
   }

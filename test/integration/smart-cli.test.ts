@@ -963,25 +963,19 @@ describe("smart CLI input", () => {
         },
       ],
     });
-    const request = spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          count: 1,
-          value: [
-            {
-              pullRequestId: 42,
-              status: "active",
-              title: "Review payment change",
-              sourceRefName: "refs/heads/feature",
-              targetRefName: "refs/heads/main",
-              creationDate: "2026-09-16T00:00:00Z",
-              url: `${repositoryUrl}/pullRequests/42`,
-            },
-          ],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
+    const pullRequest = {
+      pullRequestId: 42,
+      status: "active",
+      title: "Review payment change",
+      sourceRefName: "refs/heads/feature",
+      targetRefName: "refs/heads/main",
+      creationDate: "2026-09-16T00:00:00Z",
+      url: `${repositoryUrl}/pullRequests/42`,
+    };
+    const request = spyOn(globalThis, "fetch").mockImplementation((async (input: string) => {
+      const first = new URL(input).searchParams.get("$skip") === "0";
+      return Response.json({ value: first ? [pullRequest] : [] });
+    }) as typeof fetch);
 
     const exitCode = await runCli({
       argv: ["pr", "--label", "review-workset", "--root", root],

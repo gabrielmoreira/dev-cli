@@ -181,8 +181,15 @@ export function inventoryCachePath({
   return assertInside(root, join(root, ".dev", "cache", "inventory", ...segments, "repos.jsonl"));
 }
 
-export function prsCacheDir({ root }: { root: string }): string {
-  return join(cacheDir({ root }), "prs");
+export function prsCacheDir({
+  root,
+  segments = [],
+}: {
+  root: string;
+  /** Tenant path; none is the folder of every tenant. */
+  segments?: string[];
+}): string {
+  return assertInside(root, join(cacheDir({ root }), "prs", ...segments));
 }
 
 export function prsCachePath({

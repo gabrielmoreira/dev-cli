@@ -6,6 +6,9 @@ describe("Azure DevOps PR Client (Phase 12)", () => {
     let capturedUrl = "";
 
     const mockFetch: FetchFn = async (input) => {
+      // The page after the last pull request is empty, as on the real service.
+      if (new URL(String(input)).searchParams.get("$skip") !== "0")
+        return Response.json({ value: [] });
       capturedUrl = String(input);
       return new Response(
         JSON.stringify({
@@ -106,9 +109,38 @@ describe("Azure DevOps PR Client (Phase 12)", () => {
 
     const all = await client.listProjectPullRequests("p", { status: "active" });
     expect(all).toHaveLength(total);
-    expect(skips).toEqual([0, 100, 200]);
+    expect(skips).toEqual([0, 100, 200, 300]);
 
     const bounded = await client.listPullRequests("r", { project: "p", limit: 150 });
+    expect(bounded).toHaveLength(150);
+  });
+
+  test("keeps reading after a page the provider shortened by hiding pull requests", async () => {
+    // Azure DevOps cuts a page first and hides unreadable pull requests after, so a
+    // short page is not the last one and $skip counts the hidden ones too.
+    const total = 250;
+    const hidden = new Set([3, 4, 120, 249]);
+    const mockFetch: FetchFn = async (input) => {
+      const url = new URL(String(input));
+      const skip = Number(url.searchParams.get("$skip"));
+      const top = Number(url.searchParams.get("$top"));
+      const count = Math.max(0, Math.min(top, total - skip));
+      const value = Array.from({ length: count }, (_, i) => ({ pullRequestId: skip + i })).filter(
+        (item) => !hidden.has(item.pullRequestId),
+      );
+      return new Response(JSON.stringify({ value }), { status: 200 });
+    };
+    const client = createAzureDevOps({
+      organization: "o",
+      token: "secret-token",
+      fetchFn: mockFetch,
+    });
+
+    const all = await client.listProjectPullRequests(undefined, { status: "active" });
+    expect(new Set(all.map((item) => item.pullRequestId)).size).toBe(total - hidden.size);
+    expect(all).toHaveLength(total - hidden.size);
+
+    const bounded = await client.listProjectPullRequests(undefined, { limit: 150 });
     expect(bounded).toHaveLength(150);
   });
 

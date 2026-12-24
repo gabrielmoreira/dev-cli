@@ -41,7 +41,6 @@ export interface GitHubRawRepository {
 }
 
 export interface GitHubRawPullRequest {
-  id: number;
   number: number;
   title: string;
   state: "open" | "closed";
@@ -60,12 +59,52 @@ export interface GitHubRawPullRequest {
     ref: string;
     sha?: string;
   };
+  /** Null when the account was deleted. */
   user?: {
     login: string;
-  };
+  } | null;
+  body?: string | null;
+  draft?: boolean;
   created_at?: string;
   updated_at?: string;
 }
+
+export interface GitHubPullRequestSearch {
+  /** How many pull requests match, also when GitHub returns fewer. */
+  total: number;
+  items: Array<{ repository: { owner: string; name: string }; pullRequest: GitHubRawPullRequest }>;
+}
+
+interface SearchedPullRequest {
+  number: number;
+  title: string;
+  body: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  headRefName: string;
+  baseRefName: string;
+  author: { login: string } | null;
+  repository: { name: string; owner: { login: string } };
+}
+
+// REST search leaves out both branches, so listing goes through GraphQL.
+const SEARCH_PULL_REQUESTS = `query($search: String!, $after: String) {
+  search(type: ISSUE, query: $search, first: 100, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        number title body state isDraft url createdAt updatedAt mergedAt headRefName baseRefName
+        author { login }
+        repository { name owner { login } }
+      }
+    }
+  }
+}`;
 
 export interface GitHubClientOptions {
   token?: string;
@@ -77,6 +116,8 @@ export interface GitHubClient {
   listRepositories(owner?: string): Promise<GitHubRawRepository[]>;
   getRepository(owner: string, repo: string): Promise<GitHubRawRepository>;
   getPullRequest(owner: string, repo: string, prNumber: number): Promise<GitHubRawPullRequest>;
+  /** Every pull request a GitHub search finds, up to the provider's own limit. */
+  searchPullRequests(search: string): Promise<GitHubPullRequestSearch>;
 }
 
 export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
@@ -95,13 +136,14 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
     return headers;
   }
 
-  async function request<T>(endpoint: string): Promise<T> {
+  async function request<T>(endpoint: string, body?: unknown): Promise<T> {
     const url = endpoint.startsWith("http") ? endpoint : `${baseUrl}${endpoint}`;
     const res = await withHostLimit(url, async () => {
       try {
         return await fetchFn(url, {
-          method: "GET",
+          method: body === undefined ? "GET" : "POST",
           headers: getHeaders(),
+          body: body === undefined ? undefined : JSON.stringify(body),
         });
       } catch {
         throw new GitHubError("NETWORK", "GitHub: network request failed.", {
@@ -159,6 +201,58 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       return await request<GitHubRawPullRequest>(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
       );
+    },
+
+    async searchPullRequests(search: string): Promise<GitHubPullRequestSearch> {
+      const items: GitHubPullRequestSearch["items"] = [];
+      let after: string | null = null;
+      for (;;) {
+        const answer: {
+          data?: {
+            search?: {
+              issueCount: number;
+              pageInfo: { hasNextPage: boolean; endCursor: string | null };
+              nodes: Array<SearchedPullRequest | null>;
+            };
+          };
+          errors?: Array<{ type?: string; message: string }>;
+        } = await request("/graphql", {
+          query: SEARCH_PULL_REQUESTS,
+          variables: { search, after },
+        });
+        const error = answer.errors?.[0];
+        const page = answer.data?.search;
+        // GraphQL reports failures with status 200; a partial list must not pass for a full one.
+        if (error || !page) {
+          throw new GitHubError(
+            error?.type === "RATE_LIMITED" ? "RATE_LIMITED" : "FAILED",
+            `GitHub search failed: ${error?.message ?? "empty answer"}`,
+            { status: 200, details: { body: error?.message ?? "" } },
+          );
+        }
+        for (const node of page.nodes) {
+          if (!node) continue;
+          items.push({
+            repository: { owner: node.repository.owner.login, name: node.repository.name },
+            pullRequest: {
+              number: node.number,
+              title: node.title,
+              body: node.body,
+              state: node.state === "OPEN" ? "open" : "closed",
+              draft: node.isDraft,
+              merged_at: node.mergedAt,
+              html_url: node.url,
+              head: { ref: node.headRefName },
+              base: { ref: node.baseRefName },
+              user: node.author,
+              created_at: node.createdAt,
+              updated_at: node.updatedAt,
+            },
+          });
+        }
+        if (!page.pageInfo.hasNextPage) return { total: page.issueCount, items };
+        after = page.pageInfo.endCursor;
+      }
     },
   };
 }

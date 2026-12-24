@@ -8,9 +8,15 @@ import {
   mergePullRequestRecords,
   syncPullRequests,
   refreshProjectPullRequests,
+  PULL_REQUEST_LIMIT,
   type PullRequestRecord,
 } from "../../src/pr";
-import { writePullRequests, readPullRequests, resolvePrCachePath } from "../../src/cache";
+import {
+  loadAllCachedPullRequests,
+  writePullRequests,
+  readPullRequests,
+  resolvePrCachePath,
+} from "../../src/cache";
 import type { AdoPullRequest, AzureDevOpsClient } from "../../src/ado";
 import { prsCachePath } from "../../src/paths";
 
@@ -379,6 +385,75 @@ describe("Pull Request Orchestration and Normalization (Phase 12)", () => {
     expect(cached.map((pr) => pr.id)).toEqual([2]);
     expect(cached[0].isDraft).toBe(true);
     expect(result.truncated).toBe(false);
+  });
+
+  describe("a refresh across projects and the pull requests closed since", () => {
+    const active = (pullRequestId: number, project: string, repository: string) => ({
+      pullRequestId,
+      status: "active",
+      title: `PR ${pullRequestId}`,
+      sourceRefName: "refs/heads/f",
+      targetRefName: "refs/heads/main",
+      creationDate: "2026-09-14T20:00:00Z",
+      url: `https://dev.azure.com/org/${project}/_apis/git/pullRequests/${pullRequestId}`,
+      repository: {
+        id: `${project}-${repository}`,
+        name: repository,
+        project: { id: project, name: project },
+      },
+    });
+    type Raw = ReturnType<typeof active>;
+    const everything = [active(1, "A", "api"), active(2, "A", "web"), active(3, "B", "api")];
+
+    async function refresh(open: Raw[], options: { projects?: string[]; mine?: boolean } = {}) {
+      const client = {
+        getCurrentUser: async () => ({ id: "me", displayName: "Me" }),
+        listProjectPullRequests: async (project?: string) =>
+          open.filter((item) => !project || item.repository.project.name === project),
+      } as unknown as Pick<AzureDevOpsClient, "getCurrentUser" | "listProjectPullRequests">;
+      await refreshProjectPullRequests({
+        root: tempRoot,
+        tenant: "t",
+        projects: options.projects ?? [],
+        mine: options.mine ?? false,
+        status: "open",
+        client,
+      });
+      return (await loadAllCachedPullRequests(tempRoot)).map((record) => record.id);
+    }
+
+    test("are dropped from the cache, also in a repository that has none left", async () => {
+      expect(await refresh(everything)).toEqual([3, 2, 1]);
+      expect(await refresh([everything[0]!])).toEqual([1]);
+    });
+
+    test("stay when they are outside the refreshed project or tenant", async () => {
+      await refresh(everything);
+      const other = { ...normalizeAdoPullRequest(everything[1]!, "other", "web"), id: 9 };
+      await writePullRequests({ root: tempRoot, tenant: "other", repo: "web", records: [other] });
+      expect(await refresh([], { projects: ["a"] })).toEqual([9, 3]);
+    });
+
+    test("stay when only my pull requests were asked for", async () => {
+      await refresh(everything);
+      expect(await refresh([everything[0]!], { mine: true })).toEqual([3, 2, 1]);
+    });
+
+    test("stay when the provider limit cut the answer", async () => {
+      await refresh(everything);
+      const many = Array.from({ length: PULL_REQUEST_LIMIT }, (_, i) => active(i + 10, "C", "big"));
+      const ids = await refresh(many);
+      expect(ids.filter((id) => id < 10)).toEqual([3, 2, 1]);
+    });
+
+    test("keep their record when it is already closed", async () => {
+      const closed = {
+        ...normalizeAdoPullRequest(everything[1]!, "t", "web"),
+        status: "completed" as const,
+      };
+      await writePullRequests({ root: tempRoot, tenant: "t", repo: "web", records: [closed] });
+      expect(await refresh([])).toEqual([2]);
+    });
   });
 
   test("an open-only sync keeps the open pull requests of a same-named repository in another project", async () => {

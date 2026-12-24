@@ -1,12 +1,13 @@
 import { defineCommand } from "citty";
 import * as pr from "../pr.ts";
 import * as cache from "../cache.ts";
+import { createAzureDevOps, parseAzureDevOpsRepositoryUrl } from "../ado.ts";
+import { createGitHubClient, type GitHubRawPullRequest } from "../github.ts";
 import {
-  createAzureDevOps,
-  parseAzureDevOpsPullRequestUrl,
-  parseAzureDevOpsRepositoryUrl,
-} from "../ado.ts";
-import { resolveAzureDevOpsCredential, resolveExtraHeader } from "../credentials.ts";
+  resolveAzureDevOpsCredential,
+  resolveExtraHeader,
+  resolveGitHubCredential,
+} from "../credentials.ts";
 import * as labels from "../labels.ts";
 import { normalizeSourceKey } from "../git.ts";
 import { CancelledError, ui } from "../ui.ts";
@@ -15,20 +16,96 @@ import { reportError, reportExitCode } from "./errors.ts";
 import { warnHealFailures } from "./ws.ts";
 import * as ws from "../ws.ts";
 import * as fs from "../fs.ts";
-import { derivePullRequestWorkspaceName } from "../pr-workspace.ts";
+import {
+  derivePullRequestWorkspaceName,
+  parseGitHubPullRequestUrl,
+  parsePullRequestUrl,
+  type GitHubPullRequestReference,
+  type PullRequestUrlReference,
+} from "../pr-workspace.ts";
 import { canPrompt, findWorkspaceFlag, getActiveConfig, getAmbient } from "./context.ts";
-import type { ProviderConfig } from "../config.ts";
+import type { ProviderConfig, RuntimeConfig } from "../config.ts";
 import { parsePositiveInteger, resolveChoiceInput, resolveDualInput } from "./input.ts";
 import { resolveRepositoryInput } from "./repository-input.ts";
 import { hasExplicitSubcommand, runNestedCommand } from "./run.ts";
 import { resolveWorkspaceQueryContext } from "./workspace-input.ts";
 
-function adoOrgFromProvider(provider: Extract<ProviderConfig, { type: "azure_devops" }>): string {
-  return provider.organization;
-}
+type AzureDevOpsProvider = Extract<ProviderConfig, { type: "azure_devops" }>;
 
 function adoTenant(org: string): string {
   return org.includes("/") ? org : `dev.azure.com/${org}`;
+}
+
+function providerTenant(provider: ProviderConfig): string {
+  return provider.type === "github"
+    ? `github.com/${provider.owner}`
+    : adoTenant(provider.organization);
+}
+
+function parseGitHubRepositoryUrl(url: string): { owner: string; repository: string } | undefined {
+  const match = /^github\.com\/([^/]+)\/([^/]+)$/i.exec(normalizeSourceKey(url));
+  return match ? { owner: match[1]!, repository: match[2]! } : undefined;
+}
+
+function limitMessage(scope: string, limit: number): string {
+  return `${scope}: the provider returned its limit of ${limit} pull requests; older ones are not shown.`;
+}
+
+/** The GitHub pull request a reference means, or undefined when it is an Azure DevOps one. */
+function resolveGitHubPullRequest(input: {
+  parsedUrl?: PullRequestUrlReference;
+  selected?: cache.PullRequestRecord;
+  id?: number;
+  repo?: string;
+  provider?: string;
+  config: RuntimeConfig;
+  cached: cache.PullRequestRecord[];
+}): GitHubPullRequestReference | undefined {
+  if (input.parsedUrl) return input.parsedUrl.provider === "github" ? input.parsedUrl : undefined;
+  if (input.selected) return parseGitHubPullRequestUrl(input.selected.url);
+  if (input.id === undefined) return undefined;
+  const providers = input.config.providers.filter(
+    (provider) => !input.provider || provider.id === input.provider,
+  );
+  const tenants = new Set(providers.map(providerTenant));
+  const matches = input.cached.filter(
+    (record) =>
+      record.id === input.id &&
+      (!input.repo || record.repository === input.repo) &&
+      (!input.provider || tenants.has(record.tenant)),
+  );
+  if (matches.length === 1) return parseGitHubPullRequestUrl(matches[0]!.url);
+  const only = providers.length === 1 ? providers[0]! : undefined;
+  return only?.type === "github" && input.repo
+    ? { owner: only.owner, repository: input.repo, pullRequestId: input.id }
+    : undefined;
+}
+
+async function fetchGitHubPullRequest(
+  config: RuntimeConfig,
+  reference: GitHubPullRequestReference,
+): Promise<{ record: cache.PullRequestRecord; raw: GitHubRawPullRequest }> {
+  // A public pull request is readable without a login.
+  const token = await resolveGitHubCredential(config).then(
+    (credential) => credential.token,
+    () => undefined,
+  );
+  const raw = await createGitHubClient({ token }).getPullRequest(
+    reference.owner,
+    reference.repository,
+    reference.pullRequestId,
+  );
+  const provider = config.providers.find(
+    (candidate) =>
+      candidate.type === "github" &&
+      candidate.owner.toLowerCase() === reference.owner.toLowerCase(),
+  );
+  const record = pr.normalizeGitHubPullRequest(raw, {
+    tenant: provider ? providerTenant(provider) : `github.com/${reference.owner}`,
+    owner: reference.owner,
+    name: reference.repository,
+  });
+  return { record, raw };
 }
 
 const DEFAULT_PR_SELECTION = "mine-open";
@@ -107,10 +184,22 @@ export const prListCommand = defineCommand({
       status: requestedStatus,
       limit: requestedLimit,
     });
+    // --project names an Azure DevOps project; on GitHub only the owner itself matches it.
     const providers = config.providers.filter(
-      (provider): provider is Extract<ProviderConfig, { type: "azure_devops" }> =>
-        provider.type === "azure_devops" && (!args.provider || provider.id === args.provider),
+      (provider) =>
+        (!args.provider || provider.id === args.provider) &&
+        (provider.type !== "github" ||
+          !args.project ||
+          provider.owner.toLowerCase() === args.project.toLowerCase()),
     );
+    const adoProviders = providers.filter((provider) => provider.type === "azure_devops");
+    // Where a repository name dev does not know is looked up, when only one place fits.
+    const directProvider: ProviderConfig | undefined =
+      providers.length === 1
+        ? providers[0]
+        : adoProviders.length === 1
+          ? adoProviders[0]
+          : undefined;
     const inventory = await cache.loadAllCachedInventories(config.root);
 
     const isDefaultMineQuery =
@@ -158,8 +247,9 @@ export const prListCommand = defineCommand({
     if (workspaceContext && requestedRepository) {
       targetUrls = targetUrls.filter(
         (source) =>
-          parseAzureDevOpsRepositoryUrl(source)?.repository.toLowerCase() ===
-          requestedRepository.toLowerCase(),
+          (
+            parseAzureDevOpsRepositoryUrl(source) ?? parseGitHubRepositoryUrl(source)
+          )?.repository.toLowerCase() === requestedRepository.toLowerCase(),
       );
       if (targetUrls.length === 0) {
         return reportError(
@@ -211,7 +301,7 @@ export const prListCommand = defineCommand({
       );
       if (exactMatches.length === 1) {
         targetUrls = [exactMatches[0].url];
-      } else if (exactMatches.length === 0 && providers.length === 1) {
+      } else if (exactMatches.length === 0 && directProvider) {
         directRepository = requestedRepository;
       } else {
         targetUrls = [
@@ -248,7 +338,7 @@ export const prListCommand = defineCommand({
     }
 
     const targets: Array<{
-      provider: Extract<ProviderConfig, { type: "azure_devops" }>;
+      provider: ProviderConfig;
       tenant: string;
       project?: string;
       repository: string;
@@ -257,10 +347,30 @@ export const prListCommand = defineCommand({
       const record = inventory.find(
         (candidate) => normalizeSourceKey(candidate.url) === normalizeSourceKey(source),
       );
+      const github = parseGitHubRepositoryUrl(record?.url ?? source);
+      if (github) {
+        const provider = providers.find(
+          (candidate) =>
+            candidate.type === "github" &&
+            candidate.owner.toLowerCase() === github.owner.toLowerCase(),
+        );
+        if (!provider) return [];
+        return [
+          {
+            provider,
+            tenant: providerTenant(provider),
+            project: github.owner,
+            repository: record?.name ?? github.repository,
+            repositoryIdOrName: github.repository,
+          },
+        ];
+      }
       const parsed = parseAzureDevOpsRepositoryUrl(record?.url ?? source);
       if (!parsed) return [];
       const provider = providers.find(
-        (candidate) => candidate.organization.toLowerCase() === parsed.organization.toLowerCase(),
+        (candidate): candidate is AzureDevOpsProvider =>
+          candidate.type === "azure_devops" &&
+          candidate.organization.toLowerCase() === parsed.organization.toLowerCase(),
       );
       if (!provider) return [];
       return [
@@ -273,41 +383,48 @@ export const prListCommand = defineCommand({
         },
       ];
     });
-    if (directRepository && providers[0]) {
+    if (directRepository && directProvider) {
       targets.push({
-        provider: providers[0],
-        tenant: adoTenant(providers[0].organization),
-        project: args.project ?? providers[0].project,
+        provider: directProvider,
+        tenant: providerTenant(directProvider),
+        project:
+          directProvider.type === "github"
+            ? directProvider.owner
+            : (args.project ?? directProvider.project),
         repository: directRepository,
         repositoryIdOrName: directRepository,
       });
     }
     if (targetUrls.length > 0 && targets.length === 0) {
       return reportError(
-        "The selected workset contains no repositories from configured ADO providers.",
+        "The selected workset contains no repositories from connected providers.",
         args.json,
       );
     }
     // Live by default: a cached list silently hides pull requests opened since.
     if (providers.length === 0 || args.offline) {
       const targetRepositories = new Set(targets.map((target) => target.repository));
-      const allowedTenants = new Set(providers.map((provider) => adoTenant(provider.organization)));
-      const cachedDefaultSelections = isDefaultMineQuery
-        ? await Promise.all(
-            providers.map((provider) =>
-              cache.readPullRequestSelection({
-                root: config.root,
-                tenant: adoTenant(provider.organization),
-                name: DEFAULT_PR_SELECTION,
-              }),
-            ),
-          )
-        : [];
+      const allowedTenants = new Set(providers.map(providerTenant));
+      const saved = await cache.loadAllCachedPullRequests(config.root);
+      // A provider without a saved selection falls back to its own pull requests only, so
+      // one that never answered does not widen the others.
       const all =
-        cachedDefaultSelections.length > 0 &&
-        cachedDefaultSelections.every((selection) => selection !== undefined)
-          ? cachedDefaultSelections.flatMap((selection) => selection ?? [])
-          : await cache.loadAllCachedPullRequests(config.root);
+        isDefaultMineQuery && providers.length > 0
+          ? (
+              await Promise.all(
+                providers.map(async (provider) => {
+                  const tenant = providerTenant(provider);
+                  return (
+                    (await cache.readPullRequestSelection({
+                      root: config.root,
+                      tenant,
+                      name: DEFAULT_PR_SELECTION,
+                    })) ?? saved.filter((record) => record.tenant === tenant)
+                  );
+                }),
+              )
+            ).flat()
+          : saved;
       const filtered = all.filter(
         (item) =>
           pr.matchesStatus(item, statusFilter) &&
@@ -315,6 +432,7 @@ export const prListCommand = defineCommand({
           (targetRepositories.size === 0 || targetRepositories.has(item.repository)) &&
           ((!args.provider && providers.length === 0) || allowedTenants.has(item.tenant)),
       );
+      filtered.sort(pr.compareNewestFirst);
       const shown = filtered.slice(0, limit);
       ui.result({
         data: shown,
@@ -327,7 +445,7 @@ export const prListCommand = defineCommand({
                 : config.providers.length === 0
                   ? "No provider connected, so there are no pull requests to show."
                   : providers.length === 0
-                    ? "No Azure DevOps provider matches this selection."
+                    ? "No connected provider matches this selection."
                     : all.length === 0
                       ? "No pull requests saved locally; --offline reads only saved data."
                       : "No saved pull requests match your filters.",
@@ -338,8 +456,8 @@ export const prListCommand = defineCommand({
                   : providers.length === 0
                     ? [
                         {
-                          command: "dev provider add ado --org <name>",
-                          why: "connect the organization whose pull requests you need",
+                          command: "dev provider list",
+                          why: "see the connected providers and their ids",
                         },
                       ]
                     : [
@@ -359,25 +477,64 @@ export const prListCommand = defineCommand({
 
     const allPrs: cache.PullRequestRecord[] = [];
     const errors: string[] = [];
-    const credential = await resolveAzureDevOpsCredential(config);
+    const tokens = new Map<ProviderConfig["type"], Promise<string>>();
+    const credentialFor = (type: ProviderConfig["type"]): Promise<string> => {
+      let token = tokens.get(type);
+      if (!token) {
+        token = (
+          type === "github" ? resolveGitHubCredential(config) : resolveAzureDevOpsCredential(config)
+        ).then((credential) => credential.token);
+        tokens.set(type, token);
+      }
+      return token;
+    };
+    const types = new Set(
+      (targets.length > 0 ? targets.map((target) => target.provider) : providers).map(
+        (provider) => provider.type,
+      ),
+    );
+    // With one kind of provider a missing login fails the command; with both, the other
+    // kind still answers and the failure is listed with its provider.
+    if (types.size === 1) await credentialFor([...types][0]!);
 
     if (targets.length > 0) {
       const results = await Promise.all(
         targets.map(async (target) => {
           try {
-            const client = createAzureDevOps({
-              organization: target.provider.organization,
-              token: credential.token,
-            });
-            return await pr.syncPullRequests({
+            const { provider, tenant, repository } = target;
+            if (provider.type === "github") {
+              const { records, truncated } = await pr.refreshGitHubPullRequests({
+                root: config.root,
+                tenant,
+                owner: provider.owner,
+                repository: target.repositoryIdOrName,
+                mine: false,
+                status: statusFilter,
+                client: createGitHubClient({ token: await credentialFor("github") }),
+              });
+              return {
+                repository,
+                records,
+                truncatedAt: truncated ? pr.GITHUB_PULL_REQUEST_LIMIT : undefined,
+              };
+            }
+            const { prs, truncated } = await pr.syncPullRequests({
               root: config.root,
-              tenant: target.tenant,
-              repo: target.repository,
+              tenant,
+              repo: repository,
               repositoryIdOrName: target.repositoryIdOrName,
               project: target.project,
               status: statusFilter,
-              client,
+              client: createAzureDevOps({
+                organization: provider.organization,
+                token: await credentialFor("azure_devops"),
+              }),
             });
+            return {
+              repository,
+              records: prs,
+              truncatedAt: truncated ? pr.PULL_REQUEST_LIMIT : undefined,
+            };
           } catch (error) {
             errors.push(
               `[${target.provider.id}/${target.repository}] ${error instanceof Error ? error.message : String(error)}`,
@@ -388,18 +545,36 @@ export const prListCommand = defineCommand({
       );
       for (const result of results) {
         if (!result) continue;
-        allPrs.push(...result.prs);
-        if (result.truncated) {
-          errors.push(
-            `${result.repo}: the provider returned its limit of ${pr.PULL_REQUEST_LIMIT} pull requests; older ones are not shown.`,
-          );
-        }
+        allPrs.push(...result.records);
+        if (result.truncatedAt) errors.push(limitMessage(result.repository, result.truncatedAt));
       }
     } else {
       const results = await Promise.all(
         providers.map(async (provider) => {
           try {
-            const tenant = adoTenant(adoOrgFromProvider(provider));
+            const tenant = providerTenant(provider);
+            if (provider.type === "github") {
+              const { records, truncated } = await pr.refreshGitHubPullRequests({
+                root: config.root,
+                tenant,
+                owner: provider.owner,
+                mine: !args.all,
+                status: statusFilter,
+                client: createGitHubClient({ token: await credentialFor("github") }),
+              });
+              if (truncated) {
+                errors.push(limitMessage(`[${provider.id}]`, pr.GITHUB_PULL_REQUEST_LIMIT));
+              }
+              if (isDefaultMineQuery) {
+                await cache.writePullRequestSelection({
+                  root: config.root,
+                  tenant,
+                  name: DEFAULT_PR_SELECTION,
+                  records,
+                });
+              }
+              return records;
+            }
             const providerInventory = inventory.filter((record) => {
               const parsed = parseAzureDevOpsRepositoryUrl(record.url);
               return (
@@ -429,7 +604,7 @@ export const prListCommand = defineCommand({
             }
             const client = createAzureDevOps({
               organization: provider.organization,
-              token: credential.token,
+              token: await credentialFor("azure_devops"),
             });
             const { records, truncatedProjects } = await pr.refreshProjectPullRequests({
               root: config.root,
@@ -440,9 +615,7 @@ export const prListCommand = defineCommand({
               client,
             });
             for (const project of truncatedProjects) {
-              errors.push(
-                `[${provider.id}] ${project}: the provider returned its limit of ${pr.PULL_REQUEST_LIMIT} pull requests; older ones are not shown.`,
-              );
+              errors.push(limitMessage(`[${provider.id}] ${project}`, pr.PULL_REQUEST_LIMIT));
             }
             if (isDefaultMineQuery) {
               await cache.writePullRequestSelection({
@@ -471,7 +644,7 @@ export const prListCommand = defineCommand({
       seen.add(key);
       return true;
     });
-    deduped.sort((left, right) => right.id - left.id);
+    deduped.sort(pr.compareNewestFirst);
     const shown = deduped.slice(0, limit);
 
     ui.result({
@@ -542,8 +715,8 @@ async function actOnPullRequest(items: cache.PullRequestRecord[], root?: string)
       ui.success(`✓ Opened ${item.url}`);
       return 0;
     }
-    // A web URL names the organization and project; the REST fallback does not parse.
-    const reference = parseAzureDevOpsPullRequestUrl(item.url)
+    // A web URL names the whole repository; the REST fallback does not parse.
+    const reference = parsePullRequestUrl(item.url)
       ? [item.url]
       : [String(item.id), "--repo", item.repository];
     const rest = [...(action === "review" ? ["--review"] : []), ...(root ? ["--root", root] : [])];
@@ -591,11 +764,10 @@ export const prCheckoutCommand = defineCommand({
     json: { type: "boolean", description: "Output in structured JSON format" },
   },
   async run({ args }) {
-    const urlReference = args.reference
-      ? parseAzureDevOpsPullRequestUrl(args.reference)
-      : undefined;
+    const parsedUrl = args.reference ? parsePullRequestUrl(args.reference) : undefined;
+    const urlReference = parsedUrl?.provider === "azure_devops" ? parsedUrl : undefined;
     const explicitId =
-      args.reference !== undefined && !urlReference
+      args.reference !== undefined && !parsedUrl
         ? parsePositiveInteger(
             args.reference,
             "reference",
@@ -658,76 +830,99 @@ export const prCheckoutCommand = defineCommand({
       }
     }
 
-    const reference =
-      urlReference ??
-      (selected
-        ? inventory
-            .map((record) => ({ record, parsed: parseAzureDevOpsRepositoryUrl(record.url) }))
-            .find(
-              ({ record, parsed }) =>
-                record.name === selected?.repository &&
-                parsed &&
-                adoTenant(parsed.organization).toLowerCase() === selected?.tenant.toLowerCase(),
-            )?.parsed
-        : undefined);
-    const provider = config.providers.find(
-      (candidate): candidate is Extract<ProviderConfig, { type: "azure_devops" }> =>
-        candidate.type === "azure_devops" &&
-        (!args.provider || candidate.id === args.provider) &&
-        (!reference ||
-          candidate.organization.toLowerCase() === reference.organization.toLowerCase()),
-    );
-    const pullRequestId = urlReference?.pullRequestId ?? selected?.id ?? explicitId;
-    const project = args.project ?? reference?.project ?? provider?.project;
-    const repository = args.repo ?? reference?.repository ?? selected?.repository;
-    const organization =
-      provider?.organization ?? (args.provider ? undefined : reference?.organization);
-
-    if (
-      !selected &&
-      organization &&
-      project &&
-      repository &&
-      pullRequestId !== undefined &&
-      Number.isSafeInteger(pullRequestId)
-    ) {
-      const credential = await resolveAzureDevOpsCredential(config);
-      const client = createAzureDevOps({ organization, token: credential.token });
-      const raw = await client.getPullRequest(repository, pullRequestId, { project });
-      selected = pr.normalizeAdoPullRequest(
-        raw,
-        adoTenant(organization),
-        repository,
-        undefined,
-        project,
-      );
-    }
-    if (!selected || !Number.isSafeInteger(pullRequestId)) {
-      return reportError(
-        `Pull request '${args.reference ?? ""}' could not be resolved.${repository ? "" : " Pass its URL, or --repo <name>."}`,
-        args.json,
-      );
-    }
-
-    const sourceRecord = inventory.find((record) => {
-      if (record.name !== selected?.repository) return false;
-      const parsed = parseAzureDevOpsRepositoryUrl(record.url);
-      if (!parsed || !reference) return true;
-      return (
-        parsed.organization.toLowerCase() === reference.organization.toLowerCase() &&
-        parsed.project.toLowerCase() === reference.project.toLowerCase()
-      );
+    const githubReference = resolveGitHubPullRequest({
+      parsedUrl,
+      selected,
+      id: explicitId,
+      repo: args.repo,
+      provider: args.provider,
+      config,
+      cached,
     });
-    const source =
-      sourceRecord?.url ??
-      (reference
-        ? `https://dev.azure.com/${reference.organization}/${reference.project}/_git/${reference.repository}`
-        : undefined);
-    if (!source) {
-      return reportError(
-        `Repository '${selected.repository}' is not in the local inventory. Run 'dev sync inventory' first.`,
-        args.json,
+    let source: string | undefined;
+    if (githubReference) {
+      // The branch lives in the head repository, which is the fork for an outside contribution.
+      const { record, raw } = await fetchGitHubPullRequest(config, githubReference);
+      selected = record;
+      source = raw.head?.repo?.clone_url ?? raw.head?.repo?.html_url;
+      if (!source || !record.sourceBranch) {
+        return reportError(
+          `The source repository of pull request #${record.id} no longer exists on GitHub.`,
+          args.json,
+        );
+      }
+    } else {
+      const reference =
+        urlReference ??
+        (selected
+          ? inventory
+              .map((record) => ({ record, parsed: parseAzureDevOpsRepositoryUrl(record.url) }))
+              .find(
+                ({ record, parsed }) =>
+                  record.name === selected?.repository &&
+                  parsed &&
+                  adoTenant(parsed.organization).toLowerCase() === selected?.tenant.toLowerCase(),
+              )?.parsed
+          : undefined);
+      const provider = config.providers.find(
+        (candidate): candidate is AzureDevOpsProvider =>
+          candidate.type === "azure_devops" &&
+          (!args.provider || candidate.id === args.provider) &&
+          (!reference ||
+            candidate.organization.toLowerCase() === reference.organization.toLowerCase()),
       );
+      const pullRequestId = urlReference?.pullRequestId ?? selected?.id ?? explicitId;
+      const project = args.project ?? reference?.project ?? provider?.project;
+      const repository = args.repo ?? reference?.repository ?? selected?.repository;
+      const organization =
+        provider?.organization ?? (args.provider ? undefined : reference?.organization);
+
+      if (
+        !selected &&
+        organization &&
+        project &&
+        repository &&
+        pullRequestId !== undefined &&
+        Number.isSafeInteger(pullRequestId)
+      ) {
+        const credential = await resolveAzureDevOpsCredential(config);
+        const client = createAzureDevOps({ organization, token: credential.token });
+        const raw = await client.getPullRequest(repository, pullRequestId, { project });
+        selected = pr.normalizeAdoPullRequest(
+          raw,
+          adoTenant(organization),
+          repository,
+          undefined,
+          project,
+        );
+      }
+      if (!selected || !Number.isSafeInteger(pullRequestId)) {
+        return reportError(
+          `Pull request '${args.reference ?? ""}' could not be resolved.${repository ? "" : " Pass its URL, or --repo <name>."}`,
+          args.json,
+        );
+      }
+
+      const sourceRecord = inventory.find((record) => {
+        if (record.name !== selected?.repository) return false;
+        const parsed = parseAzureDevOpsRepositoryUrl(record.url);
+        if (!parsed || !reference) return true;
+        return (
+          parsed.organization.toLowerCase() === reference.organization.toLowerCase() &&
+          parsed.project.toLowerCase() === reference.project.toLowerCase()
+        );
+      });
+      source =
+        sourceRecord?.url ??
+        (reference
+          ? `https://dev.azure.com/${reference.organization}/${reference.project}/_git/${reference.repository}`
+          : undefined);
+      if (!source) {
+        return reportError(
+          `Repository '${selected.repository}' is not in the local inventory. Run 'dev sync inventory' first.`,
+          args.json,
+        );
+      }
     }
 
     const mode = args.review ? "review" : "checkout";
@@ -805,10 +1000,9 @@ export const prViewCommand = defineCommand({
     json: { type: "boolean", description: "Output in structured JSON format" },
   },
   async run({ args }) {
-    const urlReference = args.reference
-      ? parseAzureDevOpsPullRequestUrl(args.reference)
-      : undefined;
-    let idStr = urlReference ? String(urlReference.pullRequestId) : args.reference;
+    const parsedUrl = args.reference ? parsePullRequestUrl(args.reference) : undefined;
+    const urlReference = parsedUrl?.provider === "azure_devops" ? parsedUrl : undefined;
+    let idStr = parsedUrl ? String(parsedUrl.pullRequestId) : args.reference;
     const explicitId =
       idStr === undefined
         ? undefined
@@ -846,39 +1040,66 @@ export const prViewCommand = defineCommand({
       explicitId ??
       parsePositiveInteger(idStr, "reference", "dev pr view <reference> [--repo <name>]");
 
+    const cached = await cache.loadAllCachedPullRequests(config.root);
+    const githubReference = resolveGitHubPullRequest({
+      parsedUrl,
+      selected,
+      id,
+      repo: args.repo,
+      provider: args.provider,
+      config,
+      cached,
+    });
     // A URL names its organization, project, and repository, so a closed pull request
     // that no listing shows is still read live.
     const providers = config.providers.filter(
-      (p): p is Extract<ProviderConfig, { type: "azure_devops" }> =>
+      (p): p is AzureDevOpsProvider =>
         p.type === "azure_devops" &&
         (!args.provider || p.id === args.provider) &&
         (!urlReference || p.organization.toLowerCase() === urlReference.organization.toLowerCase()),
     );
     const adoProvider = providers[0];
     const organization = adoProvider?.organization ?? urlReference?.organization;
-    const repository = args.repo || urlReference?.repository || selected?.repository;
+    const repository =
+      args.repo || githubReference?.repository || urlReference?.repository || selected?.repository;
 
-    const tenant = selected?.tenant || (organization ? adoTenant(organization) : undefined);
-
-    let client;
-    if (!args.offline && organization) {
-      try {
-        const cred = await resolveAzureDevOpsCredential(config);
-        client = createAzureDevOps({ organization, token: cred.token });
-      } catch {
-        // offline fallback
+    let item: cache.PullRequestRecord | undefined;
+    if (githubReference) {
+      const saved = cached.find(
+        (record) =>
+          record.id === githubReference.pullRequestId &&
+          record.repository.toLowerCase() === githubReference.repository.toLowerCase() &&
+          record.tenant.toLowerCase() === `github.com/${githubReference.owner}`.toLowerCase(),
+      );
+      if (args.offline) item = saved;
+      else {
+        try {
+          item = (await fetchGitHubPullRequest(config, githubReference)).record;
+        } catch (error) {
+          if (!saved) throw error;
+          item = saved;
+        }
       }
+    } else {
+      let client;
+      if (!args.offline && organization) {
+        try {
+          const cred = await resolveAzureDevOpsCredential(config);
+          client = createAzureDevOps({ organization, token: cred.token });
+        } catch {
+          // offline fallback
+        }
+      }
+      item = await pr.getPullRequest({
+        root: config.root,
+        id,
+        tenant: selected?.tenant || (organization ? adoTenant(organization) : undefined),
+        repo: repository,
+        offline: args.offline || !client,
+        client,
+        project: args.project || urlReference?.project || adoProvider?.project,
+      });
     }
-
-    const item = await pr.getPullRequest({
-      root: config.root,
-      id,
-      tenant,
-      repo: repository,
-      offline: args.offline || !client,
-      client,
-      project: args.project || urlReference?.project || adoProvider?.project,
-    });
 
     if (!item) {
       const hint = repository ? "" : " Pass its URL, or --repo <name>.";
