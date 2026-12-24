@@ -171,8 +171,13 @@ describe("dev pr with a GitHub provider", () => {
       updatedAt: "2026-02-09T00:00:00Z",
     });
 
+    const roles = (items: Array<{ role?: string }>) => items.map((item) => item.role);
+    expect(roles(live.data.items)).toEqual(["reviewer", "author"]);
+
     await dev(["pr", "list", "--all"]);
-    expect(ids((await dev(["pr", "list", "--offline"])).data)).toEqual([2, 1]);
+    const saved = (await dev(["pr", "list", "--offline"])).data;
+    expect(ids(saved)).toEqual([2, 1]);
+    expect(roles(saved)).toEqual(["reviewer", "author"]);
     expect(ids((await dev(["pr", "list", "--all", "--offline"])).data)).toEqual([3, 2, 1]);
   });
 

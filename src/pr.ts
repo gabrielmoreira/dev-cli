@@ -301,6 +301,7 @@ export async function refreshProjectPullRequests(
     ),
   );
   const seen = new Set<string>();
+  const written = new Set<PullRequestRecord>();
   const records = batches.flatMap((batch, batchIndex) => {
     const project = scopes[Math.floor(batchIndex / filters.length)];
     return batch.flatMap((raw) => {
@@ -310,6 +311,7 @@ export async function refreshProjectPullRequests(
       const key = `${record.tenant}/${record.project ?? ""}/${record.repository}/${record.id}`;
       if (seen.has(key)) return [];
       seen.add(key);
+      if (batchIndex % filters.length === 0) written.add(record);
       return [record];
     });
   });
@@ -342,7 +344,18 @@ export async function refreshProjectPullRequests(
   );
 
   records.sort((a, b) => b.id - a.id);
-  return { records: filterByStatus(records, input.status), truncatedProjects };
+  const wanted = filterByStatus(records, input.status);
+  return { records: input.mine ? withRole(wanted, written) : wanted, truncatedProjects };
+}
+
+function withRole(
+  records: PullRequestRecord[],
+  written: Set<PullRequestRecord>,
+): PullRequestRecord[] {
+  return records.map((record) => ({
+    ...record,
+    role: written.has(record) ? "author" : "reviewer",
+  }));
 }
 
 /**
@@ -476,13 +489,19 @@ export async function refreshGitHubPullRequests(
   const answers = await Promise.all(queries.map((query) => input.client.searchPullRequests(query)));
   const truncated = answers.some((answer) => answer.total > GITHUB_PULL_REQUEST_LIMIT);
   const byUrl = new Map<string, PullRequestRecord>();
-  for (const { repository, pullRequest } of answers.flatMap((answer) => answer.items)) {
-    const record = normalizeGitHubPullRequest(
-      pullRequest,
-      { tenant: input.tenant, owner: repository.owner, name: repository.name },
-      syncedAt,
-    );
-    byUrl.set(`${record.repository}/${record.id}`, record);
+  const written = new Set<PullRequestRecord>();
+  for (const [index, { items }] of answers.entries()) {
+    for (const { repository, pullRequest } of items) {
+      const record = normalizeGitHubPullRequest(
+        pullRequest,
+        { tenant: input.tenant, owner: repository.owner, name: repository.name },
+        syncedAt,
+      );
+      const key = `${record.repository}/${record.id}`;
+      if (byUrl.has(key)) continue;
+      byUrl.set(key, record);
+      if (index === 0) written.add(record);
+    }
   }
   const records = [...byUrl.values()];
   const wanted = input.repository?.toLowerCase();
@@ -498,7 +517,7 @@ export async function refreshGitHubPullRequests(
     },
     deps,
   );
-  return { records, truncated };
+  return { records: input.mine ? withRole(records, written) : records, truncated };
 }
 
 /** Newest first across providers, whose ids do not compare with each other. */

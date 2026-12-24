@@ -141,6 +141,8 @@ export interface PullRequestRecord {
   project?: string;
   tenant: string;
   syncedAt: string;
+  /** Why it is one of my pull requests. Only in answers to "mine", never in the shared cache. */
+  role?: "author" | "reviewer";
 }
 
 export interface WritePullRequestsOptions {

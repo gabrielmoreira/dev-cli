@@ -520,20 +520,19 @@ describe("Pull Request Orchestration and Normalization (Phase 12)", () => {
       getCurrentUser: async () => ({ id: "reviewer-1", displayName: "Current User" }),
       listProjectPullRequests: async (project, options) => {
         calls.push({ project, creatorId: options?.creatorId, reviewerId: options?.reviewerId });
-        return project === "Payments"
-          ? [
-              {
-                pullRequestId: 42,
-                status: "active",
-                title: "Review payment change",
-                sourceRefName: "refs/heads/feature",
-                targetRefName: "refs/heads/main",
-                creationDate: "2026-09-16T00:00:00Z",
-                url: "https://dev.azure.com/org/Payments/_apis/git/repositories/repo-1/pullRequests/42",
-                repository: { id: "repo-1", name: "payments-api" },
-              },
-            ]
-          : [];
+        const review = {
+          pullRequestId: 42,
+          status: "active",
+          title: "Review payment change",
+          sourceRefName: "refs/heads/feature",
+          targetRefName: "refs/heads/main",
+          creationDate: "2026-09-16T00:00:00Z",
+          url: "https://dev.azure.com/org/Payments/_apis/git/repositories/repo-1/pullRequests/42",
+          repository: { id: "repo-1", name: "payments-api" },
+        };
+        const written = { ...review, pullRequestId: 41, title: "My change, which I also review" };
+        if (project !== "Payments") return [];
+        return options?.creatorId ? [written] : [review, written];
       },
     };
 
@@ -552,10 +551,20 @@ describe("Pull Request Orchestration and Normalization (Phase 12)", () => {
       { project: "Identity", creatorId: "reviewer-1", reviewerId: undefined },
       { project: "Identity", creatorId: undefined, reviewerId: "reviewer-1" },
     ]);
-    expect(records.map((record) => record.repository)).toEqual(["payments-api"]);
-    expect(
-      await readPullRequests({ root: tempRoot, tenant: "dev.azure.com/org", repo: "payments-api" }),
-    ).toHaveLength(1);
+    expect(records.map(({ id, repository, role }) => ({ id, repository, role }))).toEqual([
+      { id: 42, repository: "payments-api", role: "reviewer" },
+      { id: 41, repository: "payments-api", role: "author" },
+    ]);
+    // The shared cache answers for everyone's pull requests, so it holds no role.
+    const saved = await readPullRequests({
+      root: tempRoot,
+      tenant: "dev.azure.com/org",
+      repo: "payments-api",
+    });
+    expect(saved.map((record) => [record.id, "role" in record]).sort()).toEqual([
+      [41, false],
+      [42, false],
+    ]);
   });
 
   test("closed asks the provider for every status and keeps only completed and abandoned", async () => {
