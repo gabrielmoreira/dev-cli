@@ -44,6 +44,9 @@ async function cli(...argv: string[]): Promise<{ exit: number; out: string; err:
   const error = spyOn(console, "error").mockImplementation(
     (...line) => void err.push(line.join(" ")),
   );
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...line) => void err.push(line.join(" ")),
+  );
   // The JSON error envelope bypasses console.
   const write = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     err.push(String(chunk));
@@ -60,6 +63,7 @@ async function cli(...argv: string[]): Promise<{ exit: number; out: string; err:
   } finally {
     log.mockRestore();
     error.mockRestore();
+    warn.mockRestore();
     write.mockRestore();
     process.exitCode = 0;
   }
@@ -133,7 +137,7 @@ describe("ws update with a failing mount", () => {
     expect(out).toContain("✓ c: fast-forwarded");
     expect(out).toMatch(/✗ a: .+/);
     expect(out).toMatch(/✗ b: .+/);
-    expect(err).toContain("2 of 3 mounts failed");
+    expect(err).toContain("2 of 3 failed");
   });
 
   test("a deleted mount whose repository is gone does not hold back the others", async () => {
@@ -153,13 +157,16 @@ describe("ws add with a failing repository", () => {
   test("mounts the others and names the one that failed", async () => {
     await ws.init({ root, name: "task" });
 
-    const planned = ["a", "missing", "c"].map((path) => ({ path, source: remote(path) }));
-    const error = await ws
-      .addEach(planned, (mount) => ws.add({ root, workspaceName: "task", ...mount }))
-      .then(
-        () => undefined,
-        (reason: BatchError) => reason,
-      );
+    const inputs = ["a", "missing", "c"].map((path) => ({
+      root,
+      workspaceName: "task",
+      path,
+      source: remote(path),
+    }));
+    const error = await ws.addAll(inputs).then(
+      () => undefined,
+      (reason: BatchError) => reason,
+    );
 
     expect(fs.exists(join(root, "ws", "task", "a", "app.txt"))).toBe(true);
     expect(fs.exists(join(root, "ws", "task", "c", "app.txt"))).toBe(true);
@@ -168,6 +175,167 @@ describe("ws add with a failing repository", () => {
       expect.objectContaining({ mountName: "a" }),
       expect.objectContaining({ mountName: "c" }),
     ]);
+  });
+});
+
+describe("adding several repositories in one command", () => {
+  const mounted = (name: string) => fs.exists(join(root, "ws", "task", name, "app.txt"));
+
+  test("ws add mounts every repository given", async () => {
+    await ws.init({ root, name: "task" });
+
+    const { exit, out } = await cli(
+      "ws",
+      "add",
+      remote("a"),
+      remote("b"),
+      remote("c"),
+      "--ws",
+      "task",
+      "--json",
+    );
+
+    expect(exit).toBe(0);
+    expect(["a", "b", "c"].map(mounted)).toEqual([true, true, true]);
+    expect(JSON.parse(out).map((mount: { mountName: string }) => mount.mountName)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  test("ws add names an unknown repository and still mounts the others", async () => {
+    await ws.init({ root, name: "task" });
+
+    const { exit, err } = await cli(
+      "ws",
+      "add",
+      remote("a"),
+      "no-such-name",
+      remote("c"),
+      "--ws",
+      "task",
+      "--json",
+    );
+
+    expect(exit).toBe(2);
+    expect([mounted("a"), mounted("c")]).toEqual([true, true]);
+    const { error } = JSON.parse(err);
+    expect(error.code).toBe("SOURCE_NOT_FOUND");
+    expect(error.failures).toEqual([
+      { path: "no-such-name", code: "SOURCE_NOT_FOUND", message: expect.any(String) },
+    ]);
+  });
+
+  test("ws add takes the same repository twice as one", async () => {
+    await ws.init({ root, name: "task" });
+    const { exit, out } = await cli(
+      "ws",
+      "add",
+      remote("a"),
+      remote("a"),
+      "--ws",
+      "task",
+      "--json",
+    );
+    expect(exit).toBe(0);
+    expect(JSON.parse(out).mountName).toBe("a");
+  });
+
+  test("ws add refuses a flag meant for one repository before adding any", async () => {
+    await ws.init({ root, name: "task" });
+    const { exit, err } = await cli(
+      "ws",
+      "add",
+      remote("a"),
+      remote("b"),
+      "--path",
+      "x",
+      "--ws",
+      "task",
+      "--json",
+    );
+    expect(exit).toBe(2);
+    expect(JSON.parse(err).error.code).toBe("CONFLICTING_OPTIONS");
+    expect([mounted("a"), mounted("x")]).toEqual([false, false]);
+  });
+
+  test("mirror add mirrors the others when one cannot be cloned", async () => {
+    const { exit, err } = await cli(
+      "mirror",
+      "add",
+      remote("a"),
+      remote("missing"),
+      remote("c"),
+      "--json",
+    );
+
+    expect(exit).not.toBe(0);
+    const { error } = JSON.parse(err);
+    expect(error.failures).toHaveLength(1);
+    expect(error.failures[0].path).toContain("missing");
+    const added = error.mirrors.map((item: { path: string }) => item.path);
+    expect(added).toHaveLength(2);
+    expect(added.every((path: string) => fs.exists(join(path, "app.txt")))).toBe(true);
+    const listed = JSON.parse((await cli("mirror", "ls", "--json")).out);
+    expect(listed.map((item: { name: string }) => item.name)).toEqual(["a", "c"]);
+  });
+});
+
+describe("reading state when one repository is broken", () => {
+  test("mirror ls shows the others and what is wrong with that one", async () => {
+    const paths: Record<string, string> = {};
+    for (const name of ["a", "b"])
+      paths[name] = (await mirror.ensure({ root, source: remote(name) })).path;
+    const gitdir = (await fs.readText(join(paths.b!, ".git"))).replace("gitdir:", "").trim();
+    await fs.writeText(join(gitdir, "index"), "not an index");
+
+    const { exit, out } = await cli("mirror", "ls", "--json");
+
+    expect(exit).toBe(0);
+    const [a, b] = JSON.parse(out);
+    expect(a).toMatchObject({ name: "a", branch: "main", isClean: true });
+    expect(a.error).toBeUndefined();
+    expect(b).toMatchObject({ name: "b", isClean: false, error: { code: expect.any(String) } });
+    expect((await cli("mirror", "ls")).out).toMatch(/b[^\n]*unreadable/);
+  });
+
+  test("a checkout git cannot read is never removed as clean", async () => {
+    await git(join(base, "seeds", "a"), "push", "-q", remote("a"), "HEAD:dev");
+    const { path } = await mirror.track({ root, source: remote("a"), branch: "dev" });
+    const gitdir = (await fs.readText(join(path, ".git"))).replace("gitdir:", "").trim();
+    await fs.writeText(join(gitdir, "index"), "not an index");
+    await writeFile(join(path, "app.txt"), "local");
+
+    const removed = mirror.untrack({ root, source: remote("a"), branch: "dev" });
+
+    expect(
+      await removed.then(
+        () => undefined,
+        (error) => error.code,
+      ),
+    ).toBe("DIRTY_WORKTREE");
+    expect(await fs.readText(join(path, "app.txt"))).toBe("local");
+  });
+
+  test("ws status --refresh compares every mount and names the remote it could not fetch", async () => {
+    await ws.init({ root, name: "task" });
+    for (const name of ["a", "b"])
+      await ws.add({ root, workspaceName: "task", source: remote(name), path: name });
+    await push("a", "two");
+    await fs.removeDir(remote("b"));
+
+    const { exit, out } = await cli("ws", "status", "task", "--refresh", "--json");
+
+    expect(exit).toBe(0);
+    const status = JSON.parse(out);
+    expect(status.mounts.map((mount: { path: string }) => mount.path)).toEqual(["a", "b"]);
+    expect(status.mounts[0].observed.behindCount).toBe(1);
+    expect(status.refreshFailures).toEqual([
+      { source: remote("b"), code: "NOT_FOUND", message: expect.any(String) },
+    ]);
+    const text = await cli("ws", "status", "task", "--refresh");
+    expect(text.out + text.err).toMatch(/could not fetch .*b\.git/);
   });
 });
 

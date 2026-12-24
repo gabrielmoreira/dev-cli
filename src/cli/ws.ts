@@ -21,7 +21,7 @@ import {
 import { createAzureDevOps } from "../ado.ts";
 import { createGitHubClient } from "../github.ts";
 import * as prWorkspace from "../pr-workspace.ts";
-import { BatchError } from "../failures.ts";
+import { BatchError, batchFailure } from "../failures.ts";
 import { CancelledError, ui } from "../ui.ts";
 import { canPrompt, getActiveConfig, getAmbient } from "./context.ts";
 import {
@@ -30,6 +30,7 @@ import {
   resolveDualInput,
   resolveTextInput,
 } from "./input.ts";
+import { decisiveLine } from "./mirror.ts";
 import { resolveRepositoryInputs } from "./repository-input.ts";
 import {
   matchesWorkspaceQuery,
@@ -392,6 +393,7 @@ export const wsInitCommand = defineCommand({
       });
       if (mode === "repositories") {
         const selected = await resolveRepositoryInputs({
+          values: [],
           root: config.root,
           message: "Select repositories",
           required: {
@@ -985,12 +987,12 @@ async function reviewMountPlan(
 export const wsAddCommand = defineCommand({
   meta: {
     name: "add",
-    description: "Mount a repository into the workspace",
+    description: "Mount one or more repositories into the workspace",
   },
   args: {
     repository: {
       type: "positional",
-      description: "Repository URL, path, or a name dev knows",
+      description: "Repository URLs, paths, or names dev knows; give as many as you need",
       required: false,
     },
     ws: { type: "string", description: "Target workspace name" },
@@ -1017,24 +1019,25 @@ export const wsAddCommand = defineCommand({
         ? await cache.loadAllCachedInventories(config.root)
         : [];
     const repositoryInput = await resolveRepositoryInputs({
-      value: args.repository,
+      values: args._,
       root: config.root,
       message: "Select repositories",
       required: {
         command: "ws add",
         field: "repository",
-        usage: "dev ws add <repository>",
+        usage: "dev ws add <repository>...",
         description: "Repository",
       },
     });
-    const sources = repositoryInput.value;
+    const { value: sources, failures } = repositoryInput;
+    const several = sources.length + failures.length > 1;
 
     const workspace = await resolveWorkspaceInput({
       value: args.ws,
       root: config.root,
       workspacePrefix: config.workspacePrefix,
       command: "ws add",
-      usage: "dev ws add <url|path|name> [--ws <name>]",
+      usage: "dev ws add <repository>... [--ws <name>]",
     });
 
     const mountPath = args.path || args.as;
@@ -1051,12 +1054,15 @@ export const wsAddCommand = defineCommand({
       inventory.length > 0 &&
       canPrompt(ambient);
     if (
-      sources.length > 1 &&
+      several &&
       !interactivePlanning &&
       (mountPath || args.branch || args.tag || args.commit || preHook || postHook)
     ) {
       return reportError(
-        "--path, --branch, --tag, --commit, and mount hooks require a single repository.",
+        new ws.WorkspaceError(
+          "CONFLICTING_OPTIONS",
+          "--path, --branch, --tag, --commit, and mount hooks require a single repository.",
+        ),
         args.json,
       );
     }
@@ -1075,7 +1081,14 @@ export const wsAddCommand = defineCommand({
       // head repository, its branch, and the repository's own mount path.
       let plannedMounts: PlannedMount[] = [];
       for (const source of sources) {
-        const resolvedPullRequest = await resolvePullRequestPlan(config, source);
+        let resolvedPullRequest: Awaited<ReturnType<typeof resolvePullRequestPlan>>;
+        try {
+          resolvedPullRequest = await resolvePullRequestPlan(config, source);
+        } catch (error) {
+          if (!several) throw error;
+          failures.push(batchFailure(source, error));
+          continue;
+        }
         if (resolvedPullRequest) {
           const { plan } = resolvedPullRequest;
           resolvedHeaders.set(plan.source, resolvedPullRequest.extraHeader);
@@ -1220,25 +1233,32 @@ export const wsAddCommand = defineCommand({
           return 0;
       }
 
-      const results = await ws.addEach(plannedMounts, async (mount) =>
-        ws.add({
-          root: config.root,
-          workspacePrefix: config.workspacePrefix,
-          workspaceName: workspace.value,
-          source: mount.source,
-          path: mount.path,
-          branch: mount.branch,
-          tag: args.tag,
-          commit: args.commit,
-          readonly: args.readonly,
-          extraHeader:
-            resolvedHeaders.get(mount.source) ?? (await resolveExtraHeader(config, mount.source)),
-          trustedScopes: config.trustedScopes,
-          explicitConsent: args.consent || args.force,
-          hooks,
-          globalHooks: config.hooks,
-        }),
-      );
+      const inputs: Parameters<typeof ws.addAll>[0] = [];
+      for (const mount of plannedMounts) {
+        try {
+          inputs.push({
+            root: config.root,
+            workspacePrefix: config.workspacePrefix,
+            workspaceName: workspace.value,
+            source: mount.source,
+            path: mount.path,
+            branch: mount.branch,
+            tag: args.tag,
+            commit: args.commit,
+            readonly: args.readonly,
+            extraHeader:
+              resolvedHeaders.get(mount.source) ?? (await resolveExtraHeader(config, mount.source)),
+            trustedScopes: config.trustedScopes,
+            explicitConsent: args.consent || args.force,
+            hooks,
+            globalHooks: config.hooks,
+          });
+        } catch (error) {
+          if (!several) throw error;
+          failures.push(batchFailure(mount.path, error));
+        }
+      }
+      const results = await ws.addAll(inputs, failures);
 
       ui.result({
         data: results.length === 1 ? results[0] : results,
@@ -1309,6 +1329,10 @@ export const wsStatusCommand = defineCommand({
         resolveExtraHeader: (source) => resolveExtraHeader(config, source),
       });
       warnHealFailures([result]);
+      for (const failure of result.refreshFailures ?? [])
+        ui.warn(
+          `⚠ could not fetch ${failure.source}, compared with its last fetch: ${decisiveLine(failure.message)}`,
+        );
 
       ui.result({
         data: result,

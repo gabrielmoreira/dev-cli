@@ -706,11 +706,14 @@ export interface ObservedWorktree {
     commitSha?: string;
     tag?: string;
   };
+  /** Also true when `statusError` left it unknown: nothing may treat that as clean. */
   isDirty: boolean;
   modifiedFiles: number;
   untrackedFiles: number;
   aheadCount: number;
   behindCount: number;
+  /** Why git could not read this checkout's status, such as a broken index. */
+  statusError?: { code: string; message: string };
 }
 
 export async function currentRevision(
@@ -864,6 +867,13 @@ export async function inspectWorktree(
   // A checkout whose status fails (a broken index) still has a branch and a commit to report.
   const { branch, commitSha } =
     statusResult.exitCode === 0 ? status : await currentRevision(worktreePath);
+  const statusError =
+    statusResult.exitCode === 0
+      ? undefined
+      : {
+          code: classifyGitError(statusResult.stderr),
+          message: redactCredentials(statusResult.stderr.trim()),
+        };
 
   let aheadCount = status.aheadBehind?.ahead ?? 0;
   let behindCount = status.aheadBehind?.behind ?? 0;
@@ -919,11 +929,12 @@ export async function inspectWorktree(
     exists: true,
     isGitWorktree: true,
     currentRevision: { branch, commitSha, tag },
-    isDirty: status.modifiedFiles > 0 || status.untrackedFiles > 0,
+    isDirty: Boolean(statusError) || status.modifiedFiles > 0 || status.untrackedFiles > 0,
     modifiedFiles: status.modifiedFiles,
     untrackedFiles: status.untrackedFiles,
     aheadCount,
     behindCount,
+    ...(statusError && { statusError }),
   };
 }
 

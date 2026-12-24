@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import pLimit from "p-limit";
 import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
-import { BatchError, batchFailure, type BatchFailure } from "./failures.ts";
+import { BatchError, batchFailure, describeFailure, type BatchFailure } from "./failures.ts";
 import * as fs from "./fs.ts";
 import * as git from "./git.ts";
 import {
@@ -119,6 +119,8 @@ export interface WorkspaceStatusResult {
   mounts: MountStatusVerdict[];
   /** Mounts whose admin repository could not be rebuilt before the comparison. */
   healWarnings: string[];
+  /** Repositories a refresh could not fetch: their mounts are compared with the last fetch. */
+  refreshFailures?: Array<{ source: string; code: string; message: string }>;
 }
 
 export interface WorkspaceDeps {
@@ -1027,6 +1029,9 @@ export function compareWorkspace(
     if (!observed.exists || !observed.isGitWorktree) {
       state = "missing";
       messages.push("Mount directory does not exist or is not a git worktree");
+    } else if (observed.statusError) {
+      state = "dirty";
+      messages.push(`Git could not read its status: ${observed.statusError.message}`);
     } else if (observed.isDirty) {
       state = "dirty";
       messages.push(
@@ -1152,14 +1157,21 @@ export async function status(
   input: WorkspaceStatusInput,
   deps: WorkspaceDeps = defaultDeps,
 ): Promise<WorkspaceStatusResult> {
-  return await observeWorkspace(input, deps);
+  const refreshFailures: NonNullable<WorkspaceStatusResult["refreshFailures"]> = [];
+  const result = await observeWorkspace(input, deps, (source, error) =>
+    refreshFailures.push({
+      source: deps.git.stripCredentialsFromUrl(source),
+      ...describeFailure(error),
+    }),
+  );
+  return refreshFailures.length > 0 ? { ...result, refreshFailures } : result;
 }
 
-/** `onFetchError` receives each source that could not be fetched; without it the first one is thrown. */
+/** `onFetchError` receives each source that could not be fetched; its mounts are still compared. */
 async function observeWorkspace(
   input: WorkspaceStatusInput,
   deps: WorkspaceDeps,
-  onFetchError?: (sourceKey: string, error: unknown) => void,
+  onFetchError: (source: string, error: unknown) => void,
 ): Promise<WorkspaceStatusResult> {
   if (input.refresh && input.offline) {
     throw new WorkspaceError(
@@ -1211,8 +1223,7 @@ async function observeWorkspace(
           await deps.git.fetchAdminRepo(adminRepoPath, mirrorPath);
         }
       } catch (error) {
-        if (!onFetchError) throw error;
-        onFetchError(sourceKey, error);
+        onFetchError(source, error);
       }
     });
   }
@@ -1600,22 +1611,40 @@ async function createDeclaredMount(params: {
   return { commitSha, mirrorReused: !mirror.created, hookWarning: postCheckoutRes.warning };
 }
 
-/** Adds each planned mount, attempting all of them; what failed is thrown at the end. */
-export async function addEach<T extends { path: string }>(
-  planned: T[],
-  addMount: (mount: T) => Promise<WorkspaceAddResult>,
+/**
+ * Adds every mount, attempting all of them; what failed, here or before (`failures`), is thrown at
+ * the end. Repositories are cloned side by side; ws.md is written one mount at a time.
+ */
+export async function addAll(
+  inputs: Array<WorkspaceAddInput & { path: string }>,
+  failures: BatchFailure[] = [],
+  deps: WorkspaceDeps = defaultDeps,
 ): Promise<WorkspaceAddResult[]> {
+  const total = inputs.length + failures.length;
+  if (total === 1 && inputs[0]) return [await add(inputs[0], deps)];
+
+  const clones = new Map<string, ReturnType<typeof git.ensureMirror>>();
+  for (const { root, source, extraHeader } of inputs) {
+    if (clones.has(source)) continue;
+    const clone = deps.git.ensureMirror({ root, source, extraHeader });
+    // Reported by the mount that waits for it below.
+    clone.catch(() => {});
+    clones.set(source, clone);
+  }
+  const shared: WorkspaceDeps = {
+    ...deps,
+    git: { ...deps.git, ensureMirror: async (options) => await clones.get(options.source)! },
+  };
   const mounts: WorkspaceAddResult[] = [];
-  const failures: BatchFailure[] = [];
-  for (const mount of planned) {
+  const failed = [...failures];
+  for (const input of inputs) {
     try {
-      mounts.push(await addMount(mount));
+      mounts.push(await add(input, shared));
     } catch (error) {
-      if (planned.length === 1) throw error;
-      failures.push(batchFailure(mount.path, error));
+      failed.push(batchFailure(input.path, error));
     }
   }
-  if (failures.length > 0) throw new BatchError(planned.length, failures, { mounts });
+  if (failed.length > 0) throw new BatchError(total, failed, { mounts });
   return mounts;
 }
 
@@ -1636,7 +1665,10 @@ export async function update(
       resolveExtraHeader: input.resolveExtraHeader,
     },
     deps,
-    input.dryRun ? undefined : (sourceKey, error) => fetchErrors.set(sourceKey, error),
+    (source, error) => {
+      if (input.dryRun) throw error;
+      fetchErrors.set(deps.git.normalizeSourceKey(source), error);
+    },
   );
 
   const manifestPath = join(statusRes.workspacePath, "ws.md");

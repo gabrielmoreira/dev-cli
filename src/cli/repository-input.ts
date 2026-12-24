@@ -1,8 +1,9 @@
 import { isExplicitSource, resolveInputSource, resolveRepositorySource } from "../inventory.ts";
 import { resolveConfig } from "../config.ts";
+import { batchFailure, type BatchFailure } from "../failures.ts";
 import * as git from "../git.ts";
 import { parseDeclaredSources } from "../labels.ts";
-import { ui } from "../ui.ts";
+import { CancelledError, ui } from "../ui.ts";
 import { canPrompt, getAmbient, type AmbientContext } from "./context.ts";
 import {
   CliInputError,
@@ -22,18 +23,36 @@ export interface ResolveRepositoryInputOptions {
   ambient?: AmbientContext;
 }
 
+export interface ResolvedRepositories extends ResolvedCliInput<string[]> {
+  /** Values that name no repository; empty unless several were given. */
+  failures: BatchFailure[];
+}
+
+/** Several repositories given on the command line, or picked from a list when none was. */
 export async function resolveRepositoryInputs(
-  options: ResolveRepositoryInputOptions,
-): Promise<ResolvedCliInput<string[]>> {
-  if (options.value?.trim()) {
-    const resolved = await resolveRepositoryInput(options);
-    return { value: [resolved.value], source: resolved.source };
+  options: Omit<ResolveRepositoryInputOptions, "value"> & { values: string[] },
+): Promise<ResolvedRepositories> {
+  const values = options.values.map((value) => value.trim()).filter(Boolean);
+  if (values.length > 0) {
+    const sources = new Map<string, string>();
+    const failures: BatchFailure[] = [];
+    for (const value of new Set(values)) {
+      try {
+        const resolved = await resolveRepositoryInput({ ...options, value });
+        const key = git.normalizeSourceKey(resolved.value);
+        if (!sources.has(key)) sources.set(key, resolved.value);
+      } catch (error) {
+        if (values.length === 1 || error instanceof CancelledError) throw error;
+        failures.push(batchFailure(value, error));
+      }
+    }
+    return { value: [...sources.values()], source: "argument", failures };
   }
 
   const ambient = options.ambient ?? getAmbient();
   if (!canPrompt(ambient)) {
     const resolved = await resolveRepositoryInput(options);
-    return { value: [resolved.value], source: resolved.source };
+    return { value: [resolved.value], source: resolved.source, failures: [] };
   }
 
   const resolved = await resolveRepositorySource({ root: options.root });
@@ -63,7 +82,7 @@ export async function resolveRepositoryInputs(
       });
       values.push(manual.value);
     }
-    return { value: values, source: "prompt" };
+    return { value: values, source: "prompt", failures: [] };
   }
 
   const manual = await resolveTextInput({
@@ -74,7 +93,7 @@ export async function resolveRepositoryInputs(
     required: options.required,
     ambient,
   });
-  return { value: [manual.value], source: manual.source };
+  return { value: [manual.value], source: manual.source, failures: [] };
 }
 
 export async function resolveRepositoryInput(

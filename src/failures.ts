@@ -35,7 +35,7 @@ export class BatchError extends Error {
     super(
       failures.length === 1
         ? `${failures[0]!.path}: ${failures[0]!.message}`
-        : `${failures.length} of ${total} mounts failed. ${named.join("; ")}`,
+        : `${failures.length} of ${total} failed. ${named.join("; ")}`,
     );
     this.name = "BatchError";
     const only = failures.length === 1 ? failures[0] : undefined;

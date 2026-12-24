@@ -28,7 +28,7 @@ flag to pass.
 
 ```
 dev ws init <repository-url>              # a workspace with ws.md and a first mount
-dev ws add <repository-url> --ws <name>   # another repository, on its own branch
+dev ws add <repository-url>... --ws <name> # more repositories, each on its own branch
 dev status --root <root>                  # what each mount is doing
 dev go <workspace>                        # print the path, for a cd
 ```

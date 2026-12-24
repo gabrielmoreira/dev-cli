@@ -417,7 +417,7 @@ Manage task-oriented multi-repo workspaces
 | Subcommand         | Description                                                                           |
 | ------------------ | ------------------------------------------------------------------------------------- |
 | `dev ws init`      | Initialize a new workspace with ws.md and .local/                                     |
-| `dev ws add`       | Mount a repository into the workspace                                                 |
+| `dev ws add`       | Mount one or more repositories into the workspace                                     |
 | `dev ws status`    | Compare each mount with the plan in ws.md                                             |
 | `dev ws update`    | Converge mounts to ws.md: create missing ones, fix revisions, fast-forward clean ones |
 | `dev ws setup`     | Run the setup command each mount of a workspace declares                              |
@@ -459,28 +459,28 @@ Initialize a new workspace with ws.md and .local/
 
 ## `dev ws add`
 
-Mount a repository into the workspace
+Mount one or more repositories into the workspace
 
 **Usage:** `dev ws add [repository] [--ws <value>] [--path <value>] [--as <value>] [--branch <value>] [--tag <value>] [--commit <value>] [--readonly] [--consent] [--force] [--preHook <value>] [--postHook <value>] [--preCheckout <value>] [--postCheckout <value>] [--root <value>] [--json]`
 
-| Argument                 | Type       | Description                                    |
-| ------------------------ | ---------- | ---------------------------------------------- |
-| `repository`             | positional | Repository URL, path, or a name dev knows      |
-| `--ws <value>`           | string     | Target workspace name                          |
-| `--path <value>`         | string     | Mount folder name inside workspace             |
-| `--as <value>`           | string     | Alias for --path                               |
-| `--branch <value>`       | string     | Branch to track                                |
-| `--tag <value>`          | string     | Tag to pin                                     |
-| `--commit <value>`       | string     | Commit SHA to lock                             |
-| `--readonly`             | boolean    | Mount as read-only worktree                    |
-| `--consent`              | boolean    | Grant explicit consent to run repository hooks |
-| `--force`                | boolean    | Alias for --consent                            |
-| `--preHook <value>`      | string     | Hook command before checkout                   |
-| `--postHook <value>`     | string     | Hook command after checkout                    |
-| `--preCheckout <value>`  | string     | Hook command before checkout                   |
-| `--postCheckout <value>` | string     | Hook command after checkout                    |
-| `--root <value>`         | string     | Explicit dev root directory                    |
-| `--json`                 | boolean    | Output in structured JSON format               |
+| Argument                 | Type       | Description                                                          |
+| ------------------------ | ---------- | -------------------------------------------------------------------- |
+| `repository`             | positional | Repository URLs, paths, or names dev knows; give as many as you need |
+| `--ws <value>`           | string     | Target workspace name                                                |
+| `--path <value>`         | string     | Mount folder name inside workspace                                   |
+| `--as <value>`           | string     | Alias for --path                                                     |
+| `--branch <value>`       | string     | Branch to track                                                      |
+| `--tag <value>`          | string     | Tag to pin                                                           |
+| `--commit <value>`       | string     | Commit SHA to lock                                                   |
+| `--readonly`             | boolean    | Mount as read-only worktree                                          |
+| `--consent`              | boolean    | Grant explicit consent to run repository hooks                       |
+| `--force`                | boolean    | Alias for --consent                                                  |
+| `--preHook <value>`      | string     | Hook command before checkout                                         |
+| `--postHook <value>`     | string     | Hook command after checkout                                          |
+| `--preCheckout <value>`  | string     | Hook command before checkout                                         |
+| `--postCheckout <value>` | string     | Hook command after checkout                                          |
+| `--root <value>`         | string     | Explicit dev root directory                                          |
+| `--json`                 | boolean    | Output in structured JSON format                                     |
 
 ## `dev ws status`
 
@@ -740,7 +740,7 @@ Keep reference copies of repositories for reading and search
 
 | Subcommand           | Description                                                             |
 | -------------------- | ----------------------------------------------------------------------- |
-| `dev mirror add`     | Copy a repository as a mirror for reading, search and agents            |
+| `dev mirror add`     | Copy one or more repositories as mirrors for reading, search and agents |
 | `dev mirror list`    | List all mirrors in /mirrors (optionally filtered by label)             |
 | `dev mirror sync`    | Preserve local edits, then synchronize one or all mirrors               |
 | `dev mirror track`   | Set up a sibling worktree tracking an additional branch                 |
@@ -750,17 +750,17 @@ Keep reference copies of repositories for reading and search
 
 ## `dev mirror add`
 
-Copy a repository as a mirror for reading, search and agents
+Copy one or more repositories as mirrors for reading, search and agents
 
 **Usage:** `dev mirror add [repository] [--branch <value>] [--name <value>] [--root <value>] [--json]`
 
-| Argument           | Type       | Description                               |
-| ------------------ | ---------- | ----------------------------------------- |
-| `repository`       | positional | Repository URL, path, or a name dev knows |
-| `--branch <value>` | string     | Default branch to track                   |
-| `--name <value>`   | string     | Custom alias name                         |
-| `--root <value>`   | string     | Explicit dev root directory               |
-| `--json`           | boolean    | Output in structured JSON format          |
+| Argument           | Type       | Description                                                          |
+| ------------------ | ---------- | -------------------------------------------------------------------- |
+| `repository`       | positional | Repository URLs, paths, or names dev knows; give as many as you need |
+| `--branch <value>` | string     | Default branch to track                                              |
+| `--name <value>`   | string     | Custom alias name                                                    |
+| `--root <value>`   | string     | Explicit dev root directory                                          |
+| `--json`           | boolean    | Output in structured JSON format                                     |
 
 ## `dev mirror list`
 

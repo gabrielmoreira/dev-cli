@@ -426,9 +426,12 @@ export interface MirrorListItem {
   commitSha?: string;
   path: string;
   sourceUrl?: string;
+  /** Also false when `error` left it unknown. */
   isClean: boolean;
   ahead: number;
   behind: number;
+  /** Why the state of this mirror could not be read. */
+  error?: { code: string; message: string };
 }
 
 /** A mirror without its git state: what `mirror ls --no-state` shows. */
@@ -512,10 +515,22 @@ export async function list(
   });
   const worktreePaths = await findRepoWorktrees(checkoutsPath, deps);
   const items = await mapWithConcurrency(worktreePaths, INSPECT_CONCURRENCY, async (wtPath) => {
-    const [observed, sourceUrl] = await Promise.all([
-      deps.git.inspectWorktree(wtPath),
-      deps.git.worktreeOriginUrl(wtPath),
-    ]);
+    const sourceUrl = await deps.git.worktreeOriginUrl(wtPath);
+    let observed: git.ObservedWorktree;
+    try {
+      observed = await deps.git.inspectWorktree(wtPath);
+    } catch (error) {
+      return {
+        name: basename(wtPath),
+        branch: "unknown",
+        path: wtPath,
+        sourceUrl,
+        isClean: false,
+        ahead: 0,
+        behind: 0,
+        error: describeFailure(error),
+      };
+    }
     return {
       name: basename(wtPath),
       branch: observed.currentRevision.branch || "unknown",
@@ -525,6 +540,7 @@ export async function list(
       isClean: !observed.isDirty,
       ahead: observed.aheadCount,
       behind: observed.behindCount,
+      ...(observed.statusError && { error: observed.statusError }),
     };
   });
 
@@ -758,7 +774,14 @@ export async function sync(
   const inspected = new Map<string, git.ObservedWorktree>();
   const inspect = async (wtPath: string): Promise<void> => {
     try {
-      inspected.set(wtPath, await deps.git.inspectWorktree(wtPath));
+      const observed = await deps.git.inspectWorktree(wtPath);
+      if (observed.statusError) {
+        failures.set(wtPath, {
+          branch: observed.currentRevision.branch || "unknown",
+          code: observed.statusError.code,
+          reason: `INSPECT_FAILED: ${observed.statusError.message}`,
+        });
+      } else inspected.set(wtPath, observed);
     } catch (error) {
       const failure = describeFailure(error);
       const reason = `INSPECT_FAILED: ${failure.message}`;

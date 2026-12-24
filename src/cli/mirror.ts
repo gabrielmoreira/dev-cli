@@ -4,11 +4,12 @@ import * as labels from "../labels.ts";
 import { resolveExtraHeader } from "../credentials.ts";
 import { formatNextStep, ui } from "../ui.ts";
 import { canPrompt, getActiveConfig, getAmbient } from "./context.ts";
-import { normalizeSourceKey } from "../git.ts";
+import { BatchError, batchFailure } from "../failures.ts";
+import { normalizeSourceKey, stripCredentialsFromUrl } from "../git.ts";
 import { mirrorSyncFailures } from "../sync.ts";
 import { createPluginBase, emit } from "../plugins/index.ts";
 import { resolveChoiceInput, resolveConfirmation, resolveTextInput } from "./input.ts";
-import { resolveRepositoryInput } from "./repository-input.ts";
+import { resolveRepositoryInputs } from "./repository-input.ts";
 import { resolveMirrorSourceInput } from "./mirror-input.ts";
 import { hasExplicitSubcommand, runNestedCommand } from "./run.ts";
 import { reportError, reportExitCode } from "./errors.ts";
@@ -44,12 +45,12 @@ function reportMirrorError(
 export const mirrorAddCommand = defineCommand({
   meta: {
     name: "add",
-    description: "Copy a repository as a mirror for reading, search and agents",
+    description: "Copy one or more repositories as mirrors for reading, search and agents",
   },
   args: {
     repository: {
       type: "positional",
-      description: "Repository URL, path, or a name dev knows",
+      description: "Repository URLs, paths, or names dev knows; give as many as you need",
       required: false,
     },
     branch: { type: "string", description: "Default branch to track" },
@@ -59,47 +60,75 @@ export const mirrorAddCommand = defineCommand({
   },
   async run({ args }) {
     const config = getActiveConfig(args.root);
-    const url = (
-      await resolveRepositoryInput({
-        value: args.repository,
-        root: config.root,
-        message: "Select repository",
-        required: {
-          command: "mirror add",
-          field: "repository",
-          usage: "dev mirror add <repository>",
-          description: "Repository",
-        },
-      })
-    ).value;
+    const { value: sources, failures } = await resolveRepositoryInputs({
+      values: args._,
+      root: config.root,
+      message: "Select repositories",
+      required: {
+        command: "mirror add",
+        field: "repository",
+        usage: "dev mirror add <repository>...",
+        description: "Repository",
+      },
+    });
+    const total = sources.length + failures.length;
+    const describe = (item: mirror.MirrorEnsureResult) =>
+      item.created
+        ? `✓ Mirrored ${item.canonicalUrl} @ ${item.branch} at ${item.path}`
+        : `○ ${item.canonicalUrl} @ ${item.branch} is already mirrored at ${item.path}`;
 
     try {
-      const extraHeader = await resolveExtraHeader(config, url);
-      const result = await mirror.ensure({
-        root: config.root,
-        canonicalPrefix: config.canonicalPrefix,
-        source: url,
-        branch: args.branch,
-        alias: args.name,
-        extraHeader,
-      });
-      await labels.declareSource(config, {
-        url: result.canonicalUrl,
-        branch: result.branch,
-      });
+      if (total > 1 && (args.branch || args.name)) {
+        throw new mirror.CanonicalMirrorError(
+          "CONFLICTING_OPTIONS",
+          "--branch and --name require a single repository.",
+        );
+      }
+      const attempts = await Promise.allSettled(
+        sources.map(async (source) =>
+          mirror.ensure({
+            root: config.root,
+            canonicalPrefix: config.canonicalPrefix,
+            source,
+            branch: args.branch,
+            alias: args.name,
+            extraHeader: await resolveExtraHeader(config, source),
+          }),
+        ),
+      );
+      const mirrors: mirror.MirrorEnsureResult[] = [];
+      // dev.yaml is written one repository at a time.
+      for (const [index, attempt] of attempts.entries()) {
+        try {
+          if (attempt.status === "rejected") throw attempt.reason;
+          const { canonicalUrl: url, branch } = attempt.value;
+          await labels.declareSource(config, { url, branch });
+          mirrors.push(attempt.value);
+        } catch (error) {
+          if (total === 1) throw error;
+          failures.push(batchFailure(stripCredentialsFromUrl(sources[index]!), error));
+        }
+      }
+      if (failures.length > 0) {
+        throw new BatchError(total, failures, {
+          mirrors,
+          ...(failures.length > 1 && { usage: "dev mirror ls" }),
+        });
+      }
 
       ui.result({
-        data: result,
+        data: mirrors.length === 1 ? mirrors[0] : mirrors,
         json: args.json,
-        text: result.created
-          ? `✓ Mirrored ${result.canonicalUrl} @ ${result.branch} at ${result.path}`
-          : `○ ${result.canonicalUrl} @ ${result.branch} is already mirrored at ${result.path}`,
+        text: mirrors.map(describe).join("\n"),
         next: [
           { command: "dev mirror ls", why: "see your reference copies for reading and search" },
         ],
       });
       return 0;
     } catch (error) {
+      if (error instanceof BatchError && !args.json)
+        for (const item of error.details.mirrors as mirror.MirrorEnsureResult[])
+          ui.log(describe(item));
       return reportMirrorError(error, config, args.json);
     }
   },
@@ -170,6 +199,11 @@ export const mirrorListCommand = defineCommand({
               out += `    path: ${item.path}\n`;
               continue;
             }
+            if (item.error) {
+              out += `  ${item.name} [unreadable: ${decisiveLine(item.error.message)}]\n`;
+              out += `    path: ${item.path}\n`;
+              continue;
+            }
             const statusStr = item.isClean ? "clean" : "dirty";
             const syncStr = (item.behind ?? 0) > 0 ? `behind ${item.behind}` : "up-to-date";
             out += `  ${item.name} (${item.branch}) [${statusStr}, ${syncStr}]\n`;
@@ -200,7 +234,7 @@ function describeMirrorSkip(reason: string | undefined): string {
 }
 
 /** Git's stderr in one line: the last fatal or error line, else the first; --json keeps it all. */
-function decisiveLine(text: string): string {
+export function decisiveLine(text: string): string {
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
