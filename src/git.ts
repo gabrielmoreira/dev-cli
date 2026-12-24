@@ -44,7 +44,7 @@ export class GitError extends Error {
 }
 
 function classifyGitError(stderr: string): GitErrorCode {
-  if (stderr.startsWith(GIT_TIMEOUT_PREFIX)) return "TIMEOUT";
+  if (GIT_STOPPED.test(stderr)) return "TIMEOUT";
   if (
     /authentication failed|authorization failed|permission denied|access denied|could not read (?:username|password)|requested URL returned error: (?:401|403)/i.test(
       stderr,
@@ -86,11 +86,15 @@ export interface GitExecResult {
  * Deadlines sit inside the windows a caller such as the Tern plugin gives dev (60 s for a read,
  * 15 min for slow work), so a stuck git ends with dev's error naming it, not the caller's bare timeout.
  * A read gets the short one; a local change (checkout, worktree add on a large repository) and a
- * command that talks to a remote (it names `source`) get the long ones.
+ * command that talks to a remote (it names `source`) get the long ones. A clone or fetch says how far
+ * it is, so its deadline counts from the last sign of progress: a large repository takes what it needs.
  */
 export const GIT_READ_DEADLINE_MS = 45_000;
 export const GIT_LOCAL_DEADLINE_MS = 10 * 60_000;
 export const GIT_REMOTE_DEADLINE_MS = 12 * 60_000;
+export const GIT_IDLE_DEADLINE_MS = 5 * 60_000;
+/** Another dev may be cloning the same repository; a dead one releases its lock at once. */
+const CLONE_WAIT_MS = 60 * 60_000;
 const GIT_READ_COMMANDS = new Set([
   "branch",
   "cat-file",
@@ -110,23 +114,38 @@ const GIT_READ_COMMANDS = new Set([
   "symbolic-ref",
 ]);
 
-/** git's subcommand, past global options such as `-C <dir>` and `-c <key=value>`. */
-function subcommandOf(args: string[]): string | undefined {
+/** Where git's subcommand is, past global options such as `-C <dir>` and `-c <key=value>`. */
+function subcommandIndex(args: string[]): number {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === "-C" || arg === "-c") index++;
-    else if (!arg.startsWith("-")) return arg;
+    else if (!arg.startsWith("-")) return index;
   }
-  return undefined;
+  return -1;
+}
+
+function reportsProgress(args: string[], source?: string | URL): boolean {
+  const subcommand = args[subcommandIndex(args)];
+  return Boolean(source) && (subcommand === "clone" || subcommand === "fetch");
 }
 
 export function gitDeadlineMs(args: string[], source?: string | URL): number {
+  if (reportsProgress(args, source)) return GIT_IDLE_DEADLINE_MS;
   if (source) return GIT_REMOTE_DEADLINE_MS;
-  return GIT_READ_COMMANDS.has(subcommandOf(args) ?? "")
+  return GIT_READ_COMMANDS.has(args[subcommandIndex(args)] ?? "")
     ? GIT_READ_DEADLINE_MS
     : GIT_LOCAL_DEADLINE_MS;
 }
-const GIT_TIMEOUT_PREFIX = "dev: git did not finish within";
+const GIT_STOPPED = /^dev: git (?:did not finish within|made no progress for) /;
+
+/** What git said, without the counters `--progress` adds. */
+function withoutProgress(stderr: string): string {
+  return stderr
+    .replace(/[^\r\n]*\r(?!\n)/g, "")
+    .split("\n")
+    .filter((line) => !/^(?:remote: )?[A-Z][\w ]+: .*\bdone\.\s*$/.test(line))
+    .join("\n");
+}
 
 export async function runGit(
   args: string[],
@@ -138,9 +157,11 @@ export async function runGit(
   } = {},
 ): Promise<GitExecResult> {
   const timeoutMs = options.timeoutMs ?? gitDeadlineMs(args, options.source);
+  const progress = reportsProgress(args, options.source);
+  const argv = progress ? args.toSpliced(subcommandIndex(args) + 1, 0, "--progress") : args;
   const execute = async (): Promise<GitExecResult> => {
     // Not detached: Ctrl+C must still reach git, or a cancelled fetch keeps running and holds its locks.
-    const proc = Bun.spawn(["git", ...args], {
+    const proc = Bun.spawn(["git", ...argv], {
       cwd: options.cwd,
       env: {
         ...process.env,
@@ -158,9 +179,19 @@ export async function runGit(
     const timer = setTimeout(() => {
       killed = killProcessTree(proc);
     }, timeoutMs);
+    const readStderr = async (): Promise<string> => {
+      const decoder = new TextDecoder();
+      let text = "";
+      for await (const chunk of proc.stderr) {
+        // A helper can write after git is gone; that must not start the timer again.
+        if (!killed && proc.exitCode === null) timer.refresh();
+        text += decoder.decode(chunk, { stream: true });
+      }
+      return withoutProgress(text + decoder.decode());
+    };
     const output = Promise.all([
       new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
+      progress ? readStderr() : new Response(proc.stderr).text(),
     ]);
     const exitCode = await proc.exited;
     clearTimeout(timer);
@@ -169,7 +200,8 @@ export async function runGit(
       // A helper git started (git-remote-https) can keep the pipes open after git is gone.
       const [stdout] = await Promise.race([output, Bun.sleep(1000).then(() => ["", ""])]);
       const seconds = Math.round(timeoutMs / 1000);
-      const stderr = `${GIT_TIMEOUT_PREFIX} ${seconds} s: git ${args.map(redactCredentials).join(" ")}`;
+      const stopped = progress ? "made no progress for" : "did not finish within";
+      const stderr = `dev: git ${stopped} ${seconds} s: git ${args.map(redactCredentials).join(" ")}`;
       return { stdout: stdout.trim(), stderr, exitCode: exitCode || 1 };
     }
     const [stdout, stderr] = await output;
@@ -353,7 +385,7 @@ async function createRepoOnce(
       }
       return true;
     },
-    { timeoutMs: GIT_REMOTE_DEADLINE_MS },
+    { timeoutMs: CLONE_WAIT_MS },
   );
 }
 
@@ -422,6 +454,28 @@ export async function fetchAdminRepo(adminRepoPath: string, mirrorPath: string):
     await requireGit(["-C", adminRepoPath, "fetch", "--prune", mirrorPath, heads], message);
     await requireGit(args, message);
   }
+}
+
+/**
+ * What the refs files of a pool look like now: git replaces a file to change a ref, so equal means no
+ * ref moved. Undefined when the refs are not kept in files this reads.
+ */
+async function poolRefsState(poolPath: string): Promise<string | undefined> {
+  if (fs.exists(join(poolPath, "reftable"))) return undefined;
+  const files = await fs.describeFiles(join(poolPath, "refs"));
+  const packed = await fs.describeFiles(join(poolPath, "packed-refs"));
+  const state = [...packed, ...files.toSorted()].join("\n");
+  return state ? createHash("sha256").update(state).digest("hex") : undefined;
+}
+
+/** `fetchAdminRepo`, skipped when the pool has not moved since the last one that worked. */
+export async function fetchAdminRepoIfMoved(adminRepoPath: string, poolPath: string) {
+  const statePath = join(adminRepoPath, "dev-pool-refs");
+  // Read before the fetch: a ref that moves meanwhile makes the next sync fetch again.
+  const state = await poolRefsState(poolPath);
+  if (state && fs.exists(statePath) && (await fs.readText(statePath)) === state) return;
+  await fetchAdminRepo(adminRepoPath, poolPath);
+  if (state) await fs.writeText(statePath, state);
 }
 
 /**

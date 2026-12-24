@@ -1,5 +1,9 @@
-import { expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  GIT_IDLE_DEADLINE_MS,
   GIT_LOCAL_DEADLINE_MS,
   GIT_READ_DEADLINE_MS,
   GIT_REMOTE_DEADLINE_MS,
@@ -27,7 +31,8 @@ it.each([
     GIT_READ_DEADLINE_MS,
   ],
   ["a local change", ["worktree", "add", "/w", "main"], undefined, GIT_LOCAL_DEADLINE_MS],
-  ["a remote call", ["fetch", "origin"], "https://example.org/r.git", GIT_REMOTE_DEADLINE_MS],
+  ["a remote read", ["ls-remote", "origin"], "https://example.org/r.git", GIT_REMOTE_DEADLINE_MS],
+  ["a remote fetch", ["fetch", "origin"], "https://example.org/r.git", GIT_IDLE_DEADLINE_MS],
 ] as const)("gives %s its deadline", (_name, args, source, expected) => {
   expect(gitDeadlineMs([...args], source)).toBe(expected);
 });
@@ -64,3 +69,37 @@ it("stops the helpers git started, not only git", async () => {
     server.stop(true);
   }
 }, 15_000);
+
+describe("cloning from a slow remote", () => {
+  const clone = async (serverScript: string, timeoutMs: number) => {
+    const base = await mkdtemp(join(tmpdir(), "dev-deadline-"));
+    try {
+      const source = join(base, "remote.git");
+      await runGit(["init", "--bare", source]);
+      const args = ["clone", "--upload-pack", serverScript, source, join(base, "copy")];
+      return await runGit(args, { source, timeoutMs });
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  };
+
+  it("lets it run past the deadline while it shows progress", async () => {
+    const busy = "for i in 1 2 3 4 5 6 7 8; do echo working >&2; sleep 0.5; done; git-upload-pack";
+    const result = await clone(busy, 2_500);
+    expect(result).toMatchObject({ exitCode: 0 });
+  }, 20_000);
+
+  it("stops it once nothing has moved for the whole deadline", async () => {
+    const result = await clone("echo working >&2; sleep 20; git-upload-pack", 1_500);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toStartWith("dev: git made no progress for 2 s: git clone");
+  }, 15_000);
+
+  it("reports a failure without the progress lines", async () => {
+    const progress = "printf 'Counting: 10%%\\rCounting: 100%% (9/9), done.\\n' >&2";
+    const result = await clone(`${progress}; echo 'fatal: no such thing' >&2; false`, 10_000);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("fatal: no such thing");
+    expect(result.stderr).not.toContain("Counting");
+  }, 20_000);
+});

@@ -811,7 +811,7 @@ export async function sync(
         if (!deps.fs.exists(poolPath)) return;
         // A pool not found among the fetches (another spelling of its path) waits for them all.
         await (poolFetches.get(comparablePath(poolPath)) ?? Promise.all(poolFetches.values()));
-        await localLimit(() => deps.git.fetchAdminRepo(adminRepoPath, poolPath));
+        await localLimit(() => deps.git.fetchAdminRepoIfMoved(adminRepoPath, poolPath));
       } catch (error) {
         const failure = describeFailure(error);
         refreshFailures.push({

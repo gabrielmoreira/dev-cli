@@ -357,7 +357,7 @@ describe("mirror sync work", () => {
           if (mirrorPath.includes("slow")) await slow.promise;
           events.push(`fetched ${mirrorPath.includes("slow") ? "slow" : "fast"}`);
         },
-        fetchAdminRepo: async (adminRepoPath: string) => {
+        fetchAdminRepoIfMoved: async (adminRepoPath: string) => {
           const name = adminRepoPath.includes("slow") ? "slow" : "fast";
           events.push(`admin ${name}`);
           if (name === "fast") slow.resolve();

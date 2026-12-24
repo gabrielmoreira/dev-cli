@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,5 +182,57 @@ describe("mirror sync after an admin repository was lost", () => {
 
     expect(await fs.readText(join(path, ".git"))).toBe(pointer);
     expect(await fs.readText(join(path, "app.txt"))).toBe("two");
+  }, 60_000);
+});
+
+describe("mirror sync with nothing new", () => {
+  /** The git subcommands a sync starts, fetches told apart by what they fetch into. */
+  async function gitCallsOf(action: () => Promise<unknown>): Promise<string[]> {
+    const spawn = spyOn(Bun, "spawn");
+    try {
+      await action();
+      return spawn.mock.calls.map(([command]) => {
+        const args = (command as unknown as string[]).filter((arg) => arg !== "--progress");
+        const intoAdmin = args[2]?.includes("repos") ? "admin " : "";
+        return intoAdmin + args[3];
+      });
+    } finally {
+      spawn.mockRestore();
+    }
+  }
+
+  it("asks the remote and reads the checkout, and nothing else", async () => {
+    // Git escapes backslashes in its config, and dev leaves reading those to git.
+    await mirror.ensure({ root, source: remote.replaceAll("\\", "/") });
+    await sync();
+    expect((await gitCallsOf(sync)).toSorted()).toEqual(["fetch", "status"]);
+  }, 60_000);
+
+  it("still updates when another command already fetched the news", async () => {
+    const { path } = await mirror.ensure({ root, source: remote });
+    await sync();
+    const tip = await commit("three");
+    await push("HEAD:main");
+    await git.fetchMirror({ mirrorPath: gitPoolPath({ root, source: remote }) });
+
+    await sync();
+
+    expect(await head(path)).toBe(tip);
+  }, 60_000);
+
+  it("tries again after a sync that could not bring the news to the mirror", async () => {
+    const { path } = await mirror.ensure({ root, source: remote });
+    await sync();
+    const tip = await commit("three");
+    await push("HEAD:main");
+    const admin = (await git.worktreeAdminRepoPath(path))!;
+    const blocker = join(admin, "refs", "remotes", "origin", "main.lock");
+    await fs.writeText(blocker, "");
+    expect((await sync()).refreshFailures).toHaveLength(1);
+    await fs.removeFile(blocker);
+
+    await sync();
+
+    expect(await head(path)).toBe(tip);
   }, 60_000);
 });

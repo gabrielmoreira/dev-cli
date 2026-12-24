@@ -245,6 +245,23 @@ export async function moveDir(from: string, to: string): Promise<void> {
 }
 
 /** Deletes a file, tolerating missing targets. */
+/** Path, size and modification time of a file, or of every file below a directory; empty if absent. */
+export async function describeFiles(path: string): Promise<string[]> {
+  if (!existsSync(path)) return [];
+  const files = (await isDirectory(path))
+    ? (await readdir(path, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+    : [path];
+  return await Promise.all(
+    files.map(async (file) => {
+      // One removed since it was listed, such as another git's lock, is part of the state too.
+      const info = await stat(file, { bigint: true }).catch(() => undefined);
+      return `${file} ${info?.size} ${info?.mtimeNs}`;
+    }),
+  );
+}
+
 export async function copyFile(from: string, to: string): Promise<void> {
   await copy(from, to);
 }
