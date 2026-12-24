@@ -6,6 +6,7 @@ import * as shell from "../shell.ts";
 import { ui } from "../ui.ts";
 import { detectWorkspaceFromCwd } from "../ws.ts";
 import type { Plugin, PluginEventName, PluginEvents, PluginFactory, PluginBase } from "./events.ts";
+import { graphifyFactory } from "./graphify.ts";
 import { qmdFactory } from "./qmd.ts";
 
 export type { Plugin, PluginEventName, PluginEvents, PluginFactory, PluginBase } from "./events.ts";
@@ -13,7 +14,7 @@ export type { Plugin, PluginEventName, PluginEvents, PluginFactory, PluginBase }
 /** Built-in plugins, in execution order. Adding one = a file in src/plugins/
  * plus an entry here. Configured external modules load lazily alongside these
  * factories when hooks are dispatched; built-ins win name collisions. */
-export const builtinFactories: PluginFactory[] = [qmdFactory];
+export const builtinFactories: PluginFactory[] = [qmdFactory, graphifyFactory];
 
 /** Builds the plugin base from the invocation environment. */
 export function createPluginBase(root: string, config?: RuntimeConfig): PluginBase {

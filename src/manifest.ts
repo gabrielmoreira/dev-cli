@@ -45,10 +45,19 @@ export interface WorkspaceManifest {
   name: string;
   created_at: string;
   description?: string;
+  /** Whether dev keeps code maps for this workspace; overrides the root's setting. */
+  graphify?: boolean;
   mounts: MountDefinition[];
 }
 
-export function defaultWorkspaceBody(name: string, description?: string): string {
+const CODE_MAP_LINE = `- Find where code is and who uses it with \`dev graph query "<function, class or file>"\`. Confirm in the source: the map can miss a call.
+`;
+
+export function defaultWorkspaceBody(
+  name: string,
+  description?: string,
+  options: { codeMap?: boolean } = {},
+): string {
   const objective = description
     ? description.trim()
     : "<!-- Describe the intended outcome here -->";
@@ -77,7 +86,7 @@ ${objective}
 - Compare declared and checked-out state with \`dev ws status\`.
 - Start or focus OMP in HerdR with \`dev ws start\`.
 - Bring the checkouts in line with this file with \`dev ws update\`.
-`;
+${options.codeMap ? CODE_MAP_LINE : ""}`;
 }
 
 export function serializeManifestYaml(manifest: WorkspaceManifest): string {
@@ -121,6 +130,7 @@ export function parseWorkspace(
     name: parsed.name ?? "",
     created_at: parsed.created_at ? String(parsed.created_at) : new Date().toISOString(),
     description: parsed.description,
+    ...(typeof parsed.graphify === "boolean" ? { graphify: parsed.graphify } : {}),
     mounts: Array.isArray(parsed.mounts) ? parsed.mounts : [],
   };
 

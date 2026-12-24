@@ -282,6 +282,8 @@ export const WorksetDefinitionSchema = z.object({
   description: z.string().optional(),
   /** Command run once in every mount after a workspace from this workset is created. */
   setup: z.string().min(1).optional(),
+  /** Whether workspaces from this workset get code maps; recorded in their ws.md. */
+  graphify: z.boolean().optional(),
   members: z.array(WorksetMemberSchema).min(1),
 });
 

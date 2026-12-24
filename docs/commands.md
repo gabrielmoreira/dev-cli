@@ -55,6 +55,8 @@ Retry marks failures the same command may get past by running again later; the J
 | `FAILED`                       | 1    |       |                                                                                           |
 | `FILE_LOCKED`                  | 3    | yes   | Wait for the active writer of <path> to finish, then retry.                               |
 | `FILE_NOT_FOUND`               | 2    |       | List the parent folder again; the path may have been removed.                             |
+| `GRAPHIFY_FAILED`              | 4    |       | dev graph sync --ws <workspace>                                                           |
+| `GRAPHIFY_NOT_FOUND`           | 4    |       | mise use -g pipx:graphifyy                                                                |
 | `HERDR_AMBIGUOUS_SESSION`      | 4    |       | Pass --session <name> explicitly.                                                         |
 | `HERDR_COMMAND_FAILED`         | 4    |       |                                                                                           |
 | `HERDR_INVALID_RESPONSE`       | 4    |       |                                                                                           |
@@ -163,6 +165,7 @@ Developer CLI & Workspace Engine
 | `dev hardware`     | Inspect hardware capabilities and recommend local LLM tiers                                                            |
 | `dev shell-init`   | Generate shell wrapper functions for bash, zsh, fish, or powershell                                                    |
 | `dev qmd`          | Index labeled repositories with QMD and search them                                                                    |
+| `dev graph`        | Map the code of a workspace with Graphify and ask about it                                                             |
 | `dev workset`      | Manage reusable repository worksets                                                                                    |
 | `dev skill`        | Print the instructions for an agent operating a dev root                                                               |
 | `dev snapshot`     | Read roots, workspaces, mirrors and status at once, for tools                                                          |
@@ -440,22 +443,23 @@ Manage task-oriented multi-repo workspaces
 
 Initialize a new workspace with ws.md and .local/
 
-**Usage:** `dev ws init [workspace] [--desc <value>] [--root <value>] [--workset <value>] [--label <value>] [--yes] [--dry-run] [--mounts-json <value>] [--name <value>] [--setup <value>] [--consent] [--json]`
+**Usage:** `dev ws init [workspace] [--desc <value>] [--root <value>] [--workset <value>] [--label <value>] [--yes] [--dry-run] [--mounts-json <value>] [--name <value>] [--setup <value>] [--graphify] [--consent] [--json]`
 
-| Argument                | Type       | Description                                                            |
-| ----------------------- | ---------- | ---------------------------------------------------------------------- |
-| `workspace`             | positional | Workspace name, repository URI, or pull request URL                    |
-| `--desc <value>`        | string     | Workspace description                                                  |
-| `--root <value>`        | string     | Explicit dev root directory                                            |
-| `--workset <value>`     | string     | Initialize from a configured workset                                   |
-| `--label <value>`       | string     | Add every repository carrying this label (comma-separated for several) |
-| `--yes`                 | boolean    | Accept the generated mount plan                                        |
-| `--dry-run`             | boolean    | Resolve and return the workspace plan without creating it              |
-| `--mounts-json <value>` | string     | Reviewed mounts as a JSON array                                        |
-| `--name <value>`        | string     | Workspace name override for a repository or pull request URL           |
-| `--setup <value>`       | string     | Command to run in every mount after the workspace is created           |
-| `--consent`             | boolean    | Allow setup commands from repositories dev does not trust              |
-| `--json`                | boolean    | Output in structured JSON format                                       |
+| Argument                | Type       | Description                                                                                          |
+| ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------- |
+| `workspace`             | positional | Workspace name, repository URI, or pull request URL                                                  |
+| `--desc <value>`        | string     | Workspace description                                                                                |
+| `--root <value>`        | string     | Explicit dev root directory                                                                          |
+| `--workset <value>`     | string     | Initialize from a configured workset                                                                 |
+| `--label <value>`       | string     | Add every repository carrying this label (comma-separated for several)                               |
+| `--yes`                 | boolean    | Accept the generated mount plan                                                                      |
+| `--dry-run`             | boolean    | Resolve and return the workspace plan without creating it                                            |
+| `--mounts-json <value>` | string     | Reviewed mounts as a JSON array                                                                      |
+| `--name <value>`        | string     | Workspace name override for a repository or pull request URL                                         |
+| `--setup <value>`       | string     | Command to run in every mount after the workspace is created                                         |
+| `--graphify`            | boolean    | Keep code maps of the new workspace with Graphify, or not (--no-graphify), whatever the settings say |
+| `--consent`             | boolean    | Allow setup commands from repositories dev does not trust                                            |
+| `--json`                | boolean    | Output in structured JSON format                                                                     |
 
 ## `dev ws add`
 
@@ -1210,6 +1214,77 @@ Run qmd with every word after x, unchanged; dev options go before x (dev --root 
 | Argument | Type       | Description                                   |
 | -------- | ---------- | --------------------------------------------- |
 | `args`   | positional | Arguments for qmd, passed as typed (required) |
+
+## `dev graph`
+
+Map the code of a workspace with Graphify and ask about it
+
+**Usage:** `dev graph [--ws <value>] [--root <value>] [--json] <command>`
+
+| Argument         | Type    | Description                                      |
+| ---------------- | ------- | ------------------------------------------------ |
+| `--ws <value>`   | string  | Target workspace name (default: the current one) |
+| `--root <value>` | string  | Explicit dev root directory                      |
+| `--json`         | boolean | Output in structured JSON format                 |
+
+| Subcommand          | Description                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `dev graph sync`    | Create or refresh the code map of each repository in a workspace                                                          |
+| `dev graph query`   | Ask the code maps of a workspace, refreshed first; graphify options go after -- (dev graph query <question> -- --depth 2) |
+| `dev graph enable`  | Map code automatically in this workspace, or in the whole root with -g                                                    |
+| `dev graph disable` | Stop mapping automatically in this workspace, or in the whole root with -g; existing maps stay                            |
+
+## `dev graph sync`
+
+Create or refresh the code map of each repository in a workspace
+
+**Usage:** `dev graph sync [--ws <value>] [--root <value>] [--json]`
+
+| Argument         | Type    | Description                                      |
+| ---------------- | ------- | ------------------------------------------------ |
+| `--ws <value>`   | string  | Target workspace name (default: the current one) |
+| `--root <value>` | string  | Explicit dev root directory                      |
+| `--json`         | boolean | Output in structured JSON format                 |
+
+## `dev graph query`
+
+Ask the code maps of a workspace, refreshed first; graphify options go after -- (dev graph query <question> -- --depth 2)
+
+**Usage:** `dev graph query [question] [--mount <value>] [--ws <value>] [--root <value>] [--json]`
+
+| Argument          | Type       | Description                                      |
+| ----------------- | ---------- | ------------------------------------------------ |
+| `question`        | positional | Question or symbol name                          |
+| `--mount <value>` | string     | Ask only this repository                         |
+| `--ws <value>`    | string     | Target workspace name (default: the current one) |
+| `--root <value>`  | string     | Explicit dev root directory                      |
+| `--json`          | boolean    | Output in structured JSON format                 |
+
+## `dev graph enable`
+
+Map code automatically in this workspace, or in the whole root with -g
+
+**Usage:** `dev graph enable [--global] [--ws <value>] [--root <value>] [--json]`
+
+| Argument         | Type    | Description                                                     |
+| ---------------- | ------- | --------------------------------------------------------------- |
+| `-g`, `--global` | boolean | The whole root: every workspace that does not choose for itself |
+| `--ws <value>`   | string  | Target workspace name (default: the current one)                |
+| `--root <value>` | string  | Explicit dev root directory                                     |
+| `--json`         | boolean | Output in structured JSON format                                |
+
+## `dev graph disable`
+
+Stop mapping automatically in this workspace, or in the whole root with -g; existing maps stay
+
+**Usage:** `dev graph disable [--global] [--ws <value>] [--root <value>] [--json]`
+
+| Argument         | Type    | Description                                                     |
+| ---------------- | ------- | --------------------------------------------------------------- |
+| `-g`, `--global` | boolean | The whole root: every workspace that does not choose for itself |
+| `--ws <value>`   | string  | Target workspace name (default: the current one)                |
+| `--root <value>` | string  | Explicit dev root directory                                     |
+| `--json`         | boolean | Output in structured JSON format                                |
 
 ## `dev workset`
 

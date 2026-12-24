@@ -31,6 +31,7 @@ dev ws init <repository-url>              # a workspace with ws.md and a first m
 dev ws add <repository-url>... --ws <name> # more repositories, each on its own branch
 dev status --root <root>                  # what each mount is doing
 dev go <workspace>                        # print the path, for a cd
+dev graph query "<function or file>"      # where code is and who uses it, when Graphify is installed
 ```
 
 `ws.md` is the workspace's brief: dev owns the frontmatter, and the body is yours to keep current

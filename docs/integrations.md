@@ -84,6 +84,32 @@ plugins:
 
 Every word after `dev qmd x` is passed to QMD unchanged, including `--root`, `--json` and `--help`, and QMD's own output and exit status come back as they are. Put dev's options before `x`: `dev --root ~/work qmd x status`. `dev qmd sync --json` is dev's own command: it prints one JSON result, and a failed QMD step is the error `QMD_FAILED` (exit 4) with the step, its arguments and what QMD printed. Run `qmd --help` for the installed command reference and `qmd mcp` for the stdio server.
 
+## Map a workspace's code with Graphify
+
+[Graphify](https://pypi.org/project/graphifyy/) turns a repository into a graph of its functions, classes and files. `dev` can keep one map per repository in each workspace, uncommitted changes included, so you or your agent can ask where something is and who uses it:
+
+```bash
+mise use -g pipx:graphifyy
+dev graph enable              # this workspace; -g for the whole root
+dev graph sync                # map it now
+dev graph query "chargeCard"
+dev graph query "chargeCard" --mount checkout-api -- --depth 2
+```
+
+Automatic maps are off until you enable them. From then on, creating a workspace or adding a repository waits for its map: usually a few seconds, sometimes about 20, at most two minutes each. If Graphify fails or is not installed, the workspace is still created and you see a warning. Each question refreshes the map first and answers one repository at a time, with the direct neighbors of what you named; `-- --depth 2` goes one step further. When several symbols share the name, the answer lists them. A map can miss a call, and Luau support is weak, so confirm in the source.
+
+The narrowest setting wins:
+
+| Where                     | Turn it on or off                                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| One workspace             | `dev graph enable` inside it, or with `--ws <name>`; `dev ws init --graphify` when creating it. Saved in `ws.md` |
+| Workspaces from a workset | `graphify: true` or `false` in the workset in `dev.yaml`, copied to `ws.md`                                      |
+| The whole root            | `dev graph enable -g`, saved in `dev.yaml`                                                                       |
+
+`dev graph disable` takes the same options, and `--no-graphify` is the opposite of `--graphify`. `dev graph sync` and `dev graph query` work whatever these say. Set `plugins.graphify.command` in `dev.yaml` when Graphify is not on your `PATH`, for example `mise exec -- graphify`.
+
+Maps live in the workspace's `.local/graphify/` and can be deleted at any time. `dev` only uses Graphify's local code parsing, never a model, and does not let it change your agents' settings.
+
 ## Run your code after a sync or label change
 
 You load a local plugin by setting `plugins.<name>.module` in your root's `dev.yaml`:
@@ -113,11 +139,12 @@ export default (base) => ({
 
 You receive these events after the corresponding command finishes its work:
 
-| Event               | Hook data                                                 |
-| ------------------- | --------------------------------------------------------- |
-| `mirror:sync:after` | `root`, `updated` entries with `sourceKey` and `revision` |
-| `label:add:after`   | `root`, `sourceKey`, `label`, `meta`                      |
-| `label:rm:after`    | `root`, `sourceKey`, `label`                              |
+| Event                    | Hook data                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------ |
+| `workspace:mounts:after` | `root`, `workspace`, `path`: a workspace was created, or gained or lost repositories |
+| `mirror:sync:after`      | `root`, `updated` entries with `sourceKey` and `revision`                            |
+| `label:add:after`        | `root`, `sourceKey`, `label`, `meta`                                                 |
+| `label:rm:after`         | `root`, `sourceKey`, `label`                                                         |
 
 You see a warning naming the plugin if its file is missing, import fails, default export is not a function, factory throws, or returned name differs from the config key. A built-in with the same name wins, and you see a warning instead of loading the external module. Hook failures also warn; neither loading failures nor hook failures stop your command or other plugins.
 

@@ -45,6 +45,29 @@ import { createLauncher, describeTarget } from "../launchers/index.ts";
 import { selectLauncher } from "../launchers/select.ts";
 import { LauncherError } from "../launchers/types.ts";
 import { listFiles, readNotes } from "../workspaceFiles.ts";
+import { graphifySettings } from "../plugins/graphify.ts";
+import { createPluginBase, emit } from "../plugins/index.ts";
+
+/** Tells plugins that a workspace was created, or gained or lost repositories.
+ * Called after the command printed its own result, which a plugin never fails. */
+export async function announceMounts(config: RuntimeConfig, workspace: string): Promise<void> {
+  await emit(createPluginBase(config.root, config), "workspace:mounts:after", {
+    root: config.root,
+    workspace,
+    path: ws.deriveWorkspacePath(config.root, workspace, config.workspacePrefix),
+  });
+}
+
+/** Whether a new workspace will have code maps, so its ws.md can say so. Broken
+ * settings do not stop the workspace: the plugin warns about them afterwards. */
+export function hasCodeMap(config: RuntimeConfig, choice?: boolean): boolean {
+  try {
+    return graphifySettings(config, choice).enabled;
+  } catch {
+    return false;
+  }
+}
+
 function reportWorkspaceError(error: unknown, config: RuntimeConfig, json?: boolean): number {
   if (error instanceof ws.WorkspaceError && error.details) {
     if (
@@ -271,6 +294,11 @@ export const wsInitCommand = defineCommand({
       type: "string",
       description: "Command to run in every mount after the workspace is created",
     },
+    graphify: {
+      type: "boolean",
+      description:
+        "Keep code maps of the new workspace with Graphify, or not (--no-graphify), whatever the settings say",
+    },
     consent: {
       type: "boolean",
       description: "Allow setup commands from repositories dev does not trust",
@@ -293,6 +321,7 @@ export const wsInitCommand = defineCommand({
     let suggestedDescription: string | undefined;
     let mounts: PlannedMount[] = [];
     let reviewPlan = false;
+    let chosenWorkset = args.workset;
 
     if (args["mounts-json"] !== undefined) {
       try {
@@ -431,6 +460,7 @@ export const wsInitCommand = defineCommand({
           return reportWorkspaceError(error, config, args.json);
         }
         suggestedName = worksetName;
+        chosenWorkset = worksetName;
         reviewPlan = true;
       } else if (mode === "label") {
         const labels = await ui.multiSelect({
@@ -531,6 +561,8 @@ export const wsInitCommand = defineCommand({
     }
 
     let initializedPath: string | undefined;
+    const graphify =
+      args.graphify ?? (chosenWorkset ? config.worksets[chosenWorkset]?.graphify : undefined);
     try {
       const result = await ws.init({
         root: config.root,
@@ -539,6 +571,8 @@ export const wsInitCommand = defineCommand({
         description: args.desc === undefined ? description || undefined : args.desc,
         reuseExisting: true,
         requireMatchingDescription: args.desc !== undefined,
+        graphify,
+        codeMap: hasCodeMap(config, graphify),
       });
       if (result.created) initializedPath = result.path;
       const mounted: ws.WorkspaceAddResult[] = [];
@@ -656,6 +690,11 @@ export const wsInitCommand = defineCommand({
             : []),
         ],
       });
+      if (!result.created && args.graphify !== undefined)
+        ui.warn(
+          `⚠ '${result.name}' already existed, so its graphify choice in ws.md did not change.`,
+        );
+      if (result.created || freshMounts.length > 0) await announceMounts(config, result.name);
       return 0;
     } catch (error) {
       if (initializedPath && mounts.length > 0) await fs.removeDir(initializedPath);
@@ -1275,6 +1314,8 @@ export const wsAddCommand = defineCommand({
         if (result.hookWarning) ui.warn(`⚠ ${result.hookWarning}`);
       }
       warnHealFailures(results);
+      if (results.some((result) => result.outcome !== "already_mounted"))
+        await announceMounts(config, workspace.value);
       return 0;
     } catch (error) {
       if (error instanceof BatchError && !args.json)
@@ -1968,6 +2009,7 @@ export const wsRemoveCommand = defineCommand({
           { command: `dev ws status --ws ${workspace.value}`, why: "inspect the remaining mounts" },
         ],
       });
+      if (result.removed) await announceMounts(config, workspace.value);
       return 0;
     } catch (error) {
       return reportWorkspaceError(error, config, args.json);
@@ -2070,6 +2112,7 @@ export const wsDuplicateCommand = defineCommand({
         },
         next: [{ command: `dev go ${result.targetName}`, why: "work in the new task folder" }],
       });
+      await announceMounts(config, result.targetName);
       return 0;
     } catch (error) {
       return reportWorkspaceError(error, config, args.json);

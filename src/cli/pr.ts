@@ -13,7 +13,7 @@ import { normalizeSourceKey } from "../git.ts";
 import { CancelledError, ui } from "../ui.ts";
 import * as shell from "../shell.ts";
 import { reportError, reportExitCode } from "./errors.ts";
-import { warnHealFailures } from "./ws.ts";
+import { announceMounts, hasCodeMap, warnHealFailures } from "./ws.ts";
 import * as ws from "../ws.ts";
 import * as fs from "../fs.ts";
 import {
@@ -946,6 +946,7 @@ export const prCheckoutCommand = defineCommand({
       name: workspaceName,
       description: `${mode === "review" ? "Review" : "Checkout"} PR #${selected.id}: ${selected.title}`,
       reuseExisting: true,
+      codeMap: hasCodeMap(config),
     });
 
     let mounted: ws.WorkspaceAddResult;
@@ -978,6 +979,8 @@ export const prCheckoutCommand = defineCommand({
       text: () =>
         `${workspace.created || mounted.outcome !== "already_mounted" ? "✓" : "○"} ${workspace.created ? "Created" : "Reused"} workspace '${workspaceName}' for PR #${selected.id}:\n  Path:   ${workspace.path}\n  Repo:   ${mounted.mountName}\n  Branch: ${branch}`,
     });
+    if (workspace.created || mounted.outcome !== "already_mounted")
+      await announceMounts(config, workspaceName);
     return 0;
   },
 });

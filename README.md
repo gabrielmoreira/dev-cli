@@ -240,6 +240,6 @@ Under the hood every repository is cloned once, as a bare mirror in `.dev/`, and
 ## More
 
 - [Setup](docs/setup.md): what `dev init` creates, credentials, several roots, shell integration for each shell.
-- [Integrations](docs/integrations.md): OMP, Tern, HerdR and QMD in detail.
+- [Integrations](docs/integrations.md): OMP, Tern, HerdR, QMD and Graphify in detail.
 - [Command reference](docs/commands.md), generated from the CLI. `dev <command> --help` works everywhere.
 - [Contributing](CONTRIBUTING.md): building, testing, and regenerating the demo.

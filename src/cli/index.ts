@@ -39,6 +39,7 @@ import {
   takeReportedExitCode,
   closestName,
 } from "./errors.ts";
+import { graphCommand } from "./graph.ts";
 import { qmdCommand, qmdXCommand } from "./qmd.ts";
 import { worksetCommand } from "./workset.ts";
 import { VERSION } from "../version.ts";
@@ -47,7 +48,10 @@ import { CONCEPTS } from "../concepts.ts";
 
 export const COMMAND_GROUPS: readonly { title: string; commands: readonly string[] }[] = [
   { title: "Start here", commands: ["init", "ws", "ls", "go", "status", "start", "update"] },
-  { title: "Repositories and knowledge", commands: ["mirror", "label", "workset", "sync", "qmd"] },
+  {
+    title: "Repositories and knowledge",
+    commands: ["mirror", "label", "workset", "sync", "qmd", "graph"],
+  },
   { title: "Pull requests and work items", commands: ["pr", "wi"] },
   {
     title: "Setup",
@@ -466,6 +470,7 @@ export const mainCommand = defineCommand({
     hardware: hardwareCommand,
     "shell-init": shellInitCommand,
     qmd: qmdCommand,
+    graph: graphCommand,
     workset: worksetCommand,
     skill: skillCommand,
     snapshot: snapshotCommand,

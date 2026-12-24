@@ -39,6 +39,10 @@ export interface WorkspaceInitInput {
   reuseExisting?: boolean;
   /** When reusing, require the requested description to match without rewriting it. */
   requireMatchingDescription?: boolean;
+  /** This workspace's own choice about code maps; recorded in ws.md when given. */
+  graphify?: boolean;
+  /** Tell agents, in ws.md, that a code map is available. */
+  codeMap?: boolean;
 }
 
 export interface WorkspaceInitResult {
@@ -229,7 +233,7 @@ function mountPathsOverlap(left: string, right: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-function assertSafeManifestMountPaths(workspaceManifest: manifest.WorkspaceManifest): void {
+export function assertSafeManifestMountPaths(workspaceManifest: manifest.WorkspaceManifest): void {
   for (const mount of workspaceManifest.mounts) assertSafeMountPath(mount.path);
 }
 
@@ -657,10 +661,15 @@ export async function init(
       name,
       created_at: createdAt,
       description: input.description,
+      ...(input.graphify !== undefined ? { graphify: input.graphify } : {}),
       mounts: [],
     };
 
-    await deps.manifest.writeWorkspace(manifestPath, initialManifest);
+    await deps.manifest.writeWorkspace(
+      manifestPath,
+      initialManifest,
+      manifest.defaultWorkspaceBody(name, input.description, { codeMap: input.codeMap }),
+    );
 
     return {
       name,
@@ -2538,6 +2547,7 @@ export function planDuplication(
     name: targetName.trim(),
     created_at: new Date().toISOString(),
     description: sourceManifest.description,
+    ...(sourceManifest.graphify !== undefined ? { graphify: sourceManifest.graphify } : {}),
     mounts: sourceManifest.mounts.map((m) => ({
       path: m.path,
       source: m.source,

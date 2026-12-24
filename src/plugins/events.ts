@@ -7,6 +7,12 @@ import type { ui } from "../ui.ts";
  * site produces it. After-only by design: no veto, no wildcards, no
  * priorities. Hook failure is a warning, never a blocker. */
 export interface PluginEvents {
+  /** A workspace was created, or gained or lost repositories. */
+  "workspace:mounts:after": {
+    root: string;
+    workspace: string;
+    path: string;
+  };
   "mirror:sync:after": {
     root: string;
     updated: Array<{ sourceKey: string; revision: string }>;

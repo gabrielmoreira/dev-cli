@@ -104,6 +104,8 @@ export const NEXT_STEPS: Record<string, string | undefined> = {
   FILE_NOT_FOUND: "List the parent folder again; the path may have been removed.",
   PULL_REQUEST_UNAVAILABLE: "dev pr list",
   QMD_FAILED: "dev qmd sync --help",
+  GRAPHIFY_FAILED: "dev graph sync --ws <workspace>",
+  GRAPHIFY_NOT_FOUND: "mise use -g pipx:graphifyy",
   RATE_LIMITED: "Wait for the provider rate limit to reset, then retry.",
   REBASE_ABORT_FAILED: 'git -C "<worktreePath>" status',
   REMOVE_FAILED: 'git -C "<path>" status',
@@ -246,6 +248,8 @@ export const EXIT_CODES: Record<string, number> = {
   NETWORK: 4,
   TIMEOUT: 4,
   QMD_FAILED: 4,
+  GRAPHIFY_FAILED: 4,
+  GRAPHIFY_NOT_FOUND: 4,
   RATE_LIMITED: 4,
   SETUP_FAILED: 4,
 };
