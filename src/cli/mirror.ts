@@ -228,6 +228,8 @@ function describeMirrorSkip(reason: string | undefined): string {
     return `could not read its state: ${decisiveLine(reason.slice(16))}`;
   if (reason?.startsWith("STASH_FAILED: "))
     return `could not stash local edits: ${decisiveLine(reason.slice(14))}`;
+  if (reason?.startsWith("REWRITTEN_REMOTE_FAILED: "))
+    return `could not follow the rewritten remote: ${decisiveLine(reason.slice(25))}`;
   if (reason?.startsWith("FAST_FORWARD_FAILED: "))
     return `fast-forward failed: ${decisiveLine(reason.slice(21))}`;
   return reason ?? "unknown reason";
@@ -264,9 +266,15 @@ export function formatMirrorSync(
       ? `○ No mirrors created yet.\n${formatNextStep({ command: "dev mirror add <repository-url>", why: "keep a reference copy for reading and search" })}`
       : `${problems > 0 ? "⚠" : result.updated.length > 0 ? "✓" : "○"} ${counts.join(", ")}`,
   ];
+  for (const item of [...result.updated, ...result.skipped]) {
+    if (item.relinked)
+      lines.push(`  ✓ ${item.path} (${item.branch}): Git data rebuilt from the local copy`);
+  }
   for (const item of result.updated) {
     lines.push(
-      `  ✓ ${item.path} (${item.branch}): fast-forwarded ${item.behindCount ?? 0} commits`,
+      item.rewritten
+        ? `  ✓ ${item.path} (${item.branch}): the remote rewrote its history; now follows it, ${item.rewritten.commits} replaced commits kept in ${item.rewritten.backup}`
+        : `  ✓ ${item.path} (${item.branch}): fast-forwarded ${item.behindCount ?? 0} commits`,
     );
   }
   for (const item of skipped) {

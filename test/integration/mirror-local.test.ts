@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as fs from "../../src/fs.ts";
 import * as git from "../../src/git.ts";
 import * as mirror from "../../src/mirror.ts";
+import { gitPoolPath } from "../../src/paths.ts";
 import { formatMirrorSync } from "../../src/cli/mirror.ts";
 
 describe("Canonical repository local integration (Phase 8)", () => {
@@ -310,6 +311,10 @@ describe("Canonical repository local integration (Phase 8)", () => {
       branch: "main",
     });
     await rm((await git.worktreeAdminRepoPath(added.path))!, { recursive: true, force: true });
+    await rm(gitPoolPath({ root: targetedRoot, source: bareRemotePath }), {
+      recursive: true,
+      force: true,
+    });
 
     const result = await mirror.sync({ root: targetedRoot, source: bareRemotePath });
 

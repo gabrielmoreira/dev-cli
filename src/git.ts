@@ -317,12 +317,13 @@ export interface EnsureMirrorResult {
 async function requireGit(
   args: string[],
   message: string,
-  options: { source?: string; timeoutMs?: number } = {},
-): Promise<void> {
+  options: { source?: string; timeoutMs?: number; env?: Record<string, string> } = {},
+): Promise<string> {
   const res = await runGit(args, options);
   if (res.exitCode !== 0) {
     throw new GitError(classifyGitError(res.stderr), message, { args, stderr: res.stderr });
   }
+  return res.stdout;
 }
 
 /**
@@ -524,6 +525,34 @@ export async function adoptWorktree(options: AdoptWorktreeOptions): Promise<void
   await runGit(["-C", options.mountPath, "read-tree", "HEAD"]);
 }
 
+/**
+ * Moves a checkout just adopted at its branch tip to the commit its files came from, so an older
+ * checkout is not mistaken for local edits. No commit of the branch has these files: nothing moves.
+ */
+export async function matchCheckoutToHistory(worktreePath: string): Promise<void> {
+  const gitDir = await worktreeGitDir(worktreePath);
+  if (!gitDir) return;
+  const inWorktree = (...args: string[]) => ["-C", worktreePath, ...args];
+  const history = await readGit(inWorktree("log", "--format=%T %H", "HEAD"));
+  const indexPath = join(gitDir, "index.match");
+  const env = { GIT_INDEX_FILE: indexPath };
+  try {
+    // Everything here, then without the files git does not track.
+    for (const scope of ["--all", "--update"]) {
+      await fs.copyFile(join(gitDir, "index"), indexPath);
+      await requireGit(inWorktree("add", scope), "Git could not read the files.", { env });
+      const tree = await requireGit(inWorktree("write-tree"), "Git write-tree failed.", { env });
+      const match = history.stdout.split("\n").find((line) => line.startsWith(`${tree} `));
+      if (!match) continue;
+      const commit = match.slice(tree.length + 1).trim();
+      await requireGit(inWorktree("reset", "--quiet", "--mixed", commit), "Git reset failed.");
+      return;
+    }
+  } finally {
+    await fs.removeFile(indexPath);
+  }
+}
+
 /** Re-links a mount whose admin bare was moved to a new location. */
 export async function repairWorktreeLink(adminRepoPath: string, mountPath: string): Promise<void> {
   await runGit(["-C", adminRepoPath, "worktree", "repair", mountPath]);
@@ -562,6 +591,23 @@ export async function resolveDefaultBranch(adminRepoPath: string): Promise<strin
   }
 
   return undefined;
+}
+
+export async function listLocalBranches(repoPath: string): Promise<string[]> {
+  const args = ["-C", repoPath, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"];
+  return (await requireGit(args, "Git could not list branches.")).split("\n").filter(Boolean);
+}
+
+/** Creates the branch from the pool when the admin repository does not have it. */
+export async function ensureLocalBranch(
+  adminRepoPath: string,
+  mirrorPath: string,
+  branch: string,
+): Promise<void> {
+  if ((await listLocalBranches(adminRepoPath)).includes(branch)) return;
+  const ref = `refs/heads/${branch}`;
+  const args = ["-C", adminRepoPath, "fetch", mirrorPath, `${ref}:${ref}`];
+  await requireGit(args, "Git admin fetch failed.");
 }
 
 /** Whether the admin repository can check out the revision without fetching. */
@@ -765,12 +811,17 @@ function parseStatus(output: string) {
   return { branch, commitSha, aheadBehind, modifiedFiles, untrackedFiles };
 }
 
-export async function worktreeAdminRepoPath(worktreePath: string): Promise<string | undefined> {
+/** Where the admin repository keeps this worktree's HEAD and index; it may no longer exist. */
+export async function worktreeGitDir(worktreePath: string): Promise<string | undefined> {
   const gitEntryPath = join(worktreePath, ".git");
   // A worktree has a .git file; a plain clone has a .git directory.
   if (!fs.exists(gitEntryPath) || (await fs.isDirectory(gitEntryPath))) return undefined;
-  const gitdir = (await fs.readText(gitEntryPath)).replace(/^gitdir:\s*/, "").trim();
-  return dirname(dirname(gitdir));
+  return (await fs.readText(gitEntryPath)).replace(/^gitdir:\s*/, "").trim();
+}
+
+export async function worktreeAdminRepoPath(worktreePath: string): Promise<string | undefined> {
+  const gitDir = await worktreeGitDir(worktreePath);
+  return gitDir ? dirname(dirname(gitDir)) : undefined;
 }
 
 /** Resolves the canonical origin URL of a checkout that is a worktree of a
@@ -780,7 +831,7 @@ export async function worktreeOriginUrl(worktreePath: string): Promise<string | 
   return adminRepoPath ? await originUrl(adminRepoPath) : undefined;
 }
 
-async function originUrl(repoPath: string): Promise<string | undefined> {
+export async function originUrl(repoPath: string): Promise<string | undefined> {
   const configPath = join(repoPath, "config");
   const fromFile = fs.exists(configPath) ? readOriginUrl(await fs.readText(configPath)) : undefined;
   if (fromFile !== undefined) return fromFile ?? undefined;
@@ -1003,6 +1054,45 @@ export async function fastForward(options: FastForwardOptions): Promise<void> {
       ),
     );
   }
+}
+
+/**
+ * Whether a commit `upstream` lacks may have been made in this checkout. A mirror only moves to
+ * commits it fetched, and its HEAD log says so; without a log that reaches HEAD, the answer is yes.
+ */
+export async function hasOwnCommits(worktreePath: string, upstream: string): Promise<boolean> {
+  const [ahead, log] = await Promise.all([
+    readGit(["-C", worktreePath, "rev-list", `${upstream}..HEAD`]),
+    readGit(["-C", worktreePath, "log", "--walk-reflogs", "--format=%H %gs", "HEAD"]),
+  ]);
+  if (ahead.exitCode !== 0 || log.exitCode !== 0) return true;
+  const only = new Set(ahead.stdout.split("\n"));
+  const entries = log.stdout.split("\n").map((line) => {
+    const [commit = "", ...message] = line.split(" ");
+    return { commit, message: message.join(" ") };
+  });
+  const moved = /^$|^(?:reset|checkout): moving |^(?:merge|pull) .*: Fast-forward$/;
+  return (
+    !only.has(entries[0]!.commit) ||
+    entries.some(({ commit, message }) => only.has(commit) && !moved.test(message))
+  );
+}
+
+/** Puts a checkout on its rewritten upstream; the commits that replaces stay in the returned branch. */
+export async function followRewrittenBranch(options: {
+  worktreePath: string;
+  branch: string;
+  commitSha: string;
+  targetRef: string;
+}): Promise<string> {
+  const { worktreePath, branch, commitSha, targetRef } = options;
+  const backup = `backup/${branch}-${commitSha.slice(0, 8)}`;
+  await requireGit(
+    ["-C", worktreePath, "update-ref", `refs/heads/${backup}`, commitSha],
+    "Git could not keep the replaced commits.",
+  );
+  await requireGit(["-C", worktreePath, "reset", "--keep", targetRef], "Git reset failed.");
+  return backup;
 }
 
 export async function switchBranch(worktreePath: string, branch: string): Promise<void> {

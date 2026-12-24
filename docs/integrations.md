@@ -157,7 +157,9 @@ Commands that work through several repositories attempt every one of them, then 
 - `dev mirror ls` and `dev ws status --refresh` exit 0 and say what they could not read: a mirror git cannot read carries `error` (`{ code, message }`), and a repository that could not be fetched is listed in `refreshFailures` (`{ source, code, message }`), its mounts compared with the last fetch.
 - `dev qmd sync` adds the other collections and reindexes before it reports the first failure.
 
-`dev mirror sync <repository>` exits 2 with `SOURCE_NOT_FOUND` when no mirror matches that repository; the error names the repository and points to `dev mirror ls`. An unfiltered sync with no mirrors remains successful. A matching checkout whose admin repository vanished still reports `MIRROR_ADMIN_MISSING` without touching its files. Sync reports preserved local edits with the stash name, SHA, and `git -C "<path>" stash apply <sha>` recovery command.
+`dev mirror sync <repository>` exits 2 with `SOURCE_NOT_FOUND` when no mirror matches that repository; the error names the repository and points to `dev mirror ls`. An unfiltered sync with no mirrors remains successful. A checkout that lost its Git data gets it back from the local copy under `.dev/git` and carries `relinked: true`; when that copy is gone too, or the folder does not name one branch, sync reports `MIRROR_ADMIN_MISSING` without touching its files. Sync reports preserved local edits with the stash name, SHA, and `git -C "<path>" stash apply <sha>` recovery command.
+
+When the remote replaced its history (a force push), a mirror follows it: the item in `updated` carries `rewritten` (`{ commits, backup }`), and the replaced commits stay in the local branch `backup` names. A mirror where someone committed is never moved; it stays in `skipped` as `DIVERGED` or `AHEAD_COMMITS`.
 
 The same label drives `dev pr --label`, `dev ws init --label`, `dev mirror list --label`, and `dev qmd sync`.
 

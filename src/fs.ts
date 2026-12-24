@@ -1,5 +1,14 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, rename, rm, stat, unlink } from "node:fs/promises";
+import {
+  chmod,
+  copyFile as copy,
+  mkdir,
+  readdir,
+  rename,
+  rm,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -236,6 +245,10 @@ export async function moveDir(from: string, to: string): Promise<void> {
 }
 
 /** Deletes a file, tolerating missing targets. */
+export async function copyFile(from: string, to: string): Promise<void> {
+  await copy(from, to);
+}
+
 export async function removeFile(path: string): Promise<void> {
   await rm(path, { force: true });
 }

@@ -556,6 +556,10 @@ export interface MirrorSyncItemResult {
   /** Present only when an exception, rather than a business rule, skipped this checkout. */
   code?: string;
   behindCount?: number;
+  /** The remote replaced commits this mirror had: how many, and the local branch that keeps them. */
+  rewritten?: { commits: number; backup: string };
+  /** The checkout had lost its git data, and it was rebuilt from the object pool. */
+  relinked?: true;
 }
 
 export interface MirrorStashResult extends git.StashWorktreeResult {
@@ -625,6 +629,52 @@ export async function mapWithConcurrency<T, R>(
   }
 }
 
+async function findPools(root: string, deps: MirrorDeps): Promise<string[]> {
+  return (await deps.fs.findFiles(gitPoolDir({ root }), (name) => name === "HEAD"))
+    .map((head) => dirname(head))
+    .filter((path) => path.endsWith(".git"));
+}
+
+/**
+ * Gives a checkout that lost its admin repository a new one, from the object pool of its source.
+ * False, with nothing touched, when the pool is gone or the folder does not name exactly one branch.
+ */
+async function relinkCheckout(
+  input: { root: string; canonicalPrefix?: string; checkoutPath: string; sourceKey: string },
+  deps: MirrorDeps,
+): Promise<boolean> {
+  const { root, canonicalPrefix, checkoutPath, sourceKey } = input;
+  for (const mirrorPath of await findPools(root, deps)) {
+    const source = await deps.git.originUrl(mirrorPath);
+    if (!source || deps.git.normalizeSourceKey(source) !== sourceKey) continue;
+    const defaultBranch = await deps.git.resolveDefaultBranch(mirrorPath);
+    const branches = (await deps.git.listLocalBranches(mirrorPath)).filter((branch) => {
+      const plan = planCanonicalCheckout({ root, canonicalPrefix, source, branch, defaultBranch });
+      return comparablePath(plan.absolutePath) === comparablePath(checkoutPath);
+    });
+    if (branches.length !== 1) return false;
+    const branch = branches[0]!;
+    const { adminRepoPath } = await deps.git.ensureCanonicalRepo({
+      root,
+      sourceKey,
+      canonicalUrl: deps.git.stripCredentialsFromUrl(source),
+      mirrorPath,
+    });
+    await deps.git.ensureLocalBranch(adminRepoPath, mirrorPath, branch);
+    await deps.git.adoptWorktree({
+      adminRepoPath,
+      sourceKey,
+      mountPath: checkoutPath,
+      mountRelativePath: relative(root, checkoutPath),
+      revision: branch,
+      trackBranch: true,
+    });
+    await deps.git.matchCheckoutToHistory(checkoutPath);
+    return true;
+  }
+  return false;
+}
+
 export async function sync(
   input: {
     root: string;
@@ -642,26 +692,38 @@ export async function sync(
     canonicalPrefix: input.canonicalPrefix,
   });
   let worktreePaths = await findRepoWorktrees(checkoutsPath, deps);
-  // A checkout whose admin repository vanished lost its HEAD and index with it:
-  // its branch cannot be recovered, so report it instead of guessing one.
+  // A checkout whose admin repository vanished lost its HEAD and index with it. The object pool and
+  // the folder name can bring them back; when they cannot, report it instead of guessing.
   // Partition first: the source filter below asks the admin for its origin URL.
   const targetSourceKey = input.source ? deps.git.normalizeSourceKey(input.source) : undefined;
   const unlinked: MirrorSyncItemResult[] = [];
   const linkedPaths: string[] = [];
+  const relinked = new Set<string>();
   for (const wtPath of worktreePaths) {
-    const adminRepoPath = await deps.git.worktreeAdminRepoPath(wtPath);
-    if (!adminRepoPath || deps.fs.exists(adminRepoPath)) {
+    const gitDir = await deps.git.worktreeGitDir(wtPath);
+    if (!gitDir || deps.fs.exists(gitDir)) {
       linkedPaths.push(wtPath);
       continue;
     }
     // The admin is named after its source key, so a targeted sync still finds it.
-    if (targetSourceKey && basename(adminRepoPath) !== `${targetSourceKey}.git`) continue;
+    const sourceKey = basename(dirname(dirname(gitDir)), ".git");
+    if (targetSourceKey && sourceKey !== targetSourceKey) continue;
+    let problem = "";
+    try {
+      if (await relinkCheckout({ ...input, checkoutPath: wtPath, sourceKey }, deps)) {
+        relinked.add(wtPath);
+        linkedPaths.push(wtPath);
+        continue;
+      }
+    } catch (error) {
+      problem = ` Rebuilding it failed: ${firstLine(describeFailure(error).message)}.`;
+    }
     unlinked.push({
       path: wtPath,
       branch: "unknown",
       status: "skipped",
       code: "MIRROR_ADMIN_MISSING",
-      reason: `MIRROR_ADMIN_MISSING: ${adminRepoPath} no longer exists, so this checkout has no branch. Its files are untouched: copy anything you need from it, move the folder aside, then run 'dev mirror add <repository> --branch <branch>'.`,
+      reason: `MIRROR_ADMIN_MISSING: ${gitDir} no longer exists, so this checkout has no branch.${problem} Its files are untouched: copy anything you need from it, move the folder aside, then run 'dev mirror add <repository> --branch <branch>'.`,
     });
   }
   worktreePaths = linkedPaths;
@@ -702,9 +764,7 @@ export async function sync(
       ? [gitPoolPath({ root: input.root, source: input.source! })].filter((path) =>
           deps.fs.exists(path),
         )
-      : (await deps.fs.findFiles(gitPoolDir({ root: input.root }), (name) => name === "HEAD"))
-          .map((head) => dirname(head))
-          .filter((path) => path.endsWith(".git"));
+      : await findPools(input.root, deps);
     // Each fetch waits for its host's slot (host-limit.ts), so all can start at once.
     const poolFetches = new Map(
       poolPaths.map((mirrorPath) => [comparablePath(mirrorPath), refreshPool(mirrorPath)]),
@@ -834,6 +894,46 @@ export async function sync(
     const branch = observed.currentRevision.branch || "unknown";
     const plan = planRepoSyncAction(observed);
 
+    try {
+      const targetRef = `origin/${branch}`;
+      if (
+        (plan.reason === "DIVERGED" || plan.reason === "AHEAD_COMMITS") &&
+        observed.currentRevision.commitSha &&
+        observed.currentRevision.branch &&
+        !(await deps.git.hasOwnCommits(wtPath, targetRef))
+      ) {
+        const backup = await deps.git.followRewrittenBranch({
+          worktreePath: wtPath,
+          branch,
+          commitSha: observed.currentRevision.commitSha,
+          targetRef,
+        });
+        return {
+          item: {
+            path: wtPath,
+            branch,
+            sourceUrl: await deps.git.worktreeOriginUrl(wtPath),
+            status: "updated" as const,
+            behindCount: observed.behindCount,
+            rewritten: { commits: observed.aheadCount, backup },
+          },
+          ms: Date.now() - itemStart,
+        };
+      }
+    } catch (error) {
+      const failure = describeFailure(error);
+      return {
+        item: {
+          path: wtPath,
+          branch,
+          status: "skipped" as const,
+          code: failure.code,
+          reason: `REWRITTEN_REMOTE_FAILED: ${failure.message}`,
+        },
+        ms: Date.now() - itemStart,
+      };
+    }
+
     if (plan.action === "skip") {
       return {
         item: {
@@ -875,6 +975,8 @@ export async function sync(
       };
     }
   });
+  for (const { item } of itemResults as Array<{ item: MirrorSyncItemResult }>)
+    if (relinked.has(item.path)) item.relinked = true;
   stageMs.set("checkouts", Date.now() - stageStart);
   stageStart = Date.now();
 
