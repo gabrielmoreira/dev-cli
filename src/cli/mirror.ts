@@ -273,7 +273,7 @@ export function formatMirrorSync(
   for (const item of result.updated) {
     lines.push(
       item.rewritten
-        ? `  ✓ ${item.path} (${item.branch}): the remote rewrote its history; now follows it, ${item.rewritten.commits} replaced commits kept in ${item.rewritten.backup}`
+        ? `  ✓ ${item.path} (${item.branch}): the remote rewrote its history; now follows it. Replaced commits (${item.rewritten.commits}) kept in branch ${item.rewritten.backup}`
         : `  ✓ ${item.path} (${item.branch}): fast-forwarded ${item.behindCount ?? 0} commits`,
     );
   }
