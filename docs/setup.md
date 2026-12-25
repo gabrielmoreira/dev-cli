@@ -1,6 +1,6 @@
 # Setup
 
-How to install `dev`, initialize roots, provide credentials, and wire the shell. The [README](../README.md) covers the main workflows; the [command reference](commands.md) covers every flag.
+How to install `dev`, initialize roots, provide credentials, and wire the shell. The [guide](guide.md) covers the main workflows; the [command reference](commands.md) covers every flag.
 
 ## Install
 

@@ -1,216 +1,186 @@
-# dev
+<h1 align="center">dev</h1>
 
-[![Release](https://img.shields.io/github/v/release/gabrielmoreira/dev-cli)](https://github.com/gabrielmoreira/dev-cli/releases)
-[![Release](https://github.com/gabrielmoreira/dev-cli/actions/workflows/release.yml/badge.svg)](https://github.com/gabrielmoreira/dev-cli/releases)
+<p align="center">
+  <b>Every task gets its own folder. Switch without stashing.</b><br>
+  The repositories it needs, on the right branches, with a note of where you stopped.
+</p>
 
-**One folder per task. Every repository the task needs, on the branch it needs, and a note of where you left off.**
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#why-it-is-quicker">Why it is quicker</a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="#better-with-tern">With Tern</a> ·
+  <a href="docs/guide.md">Guide</a>
+</p>
 
-`dev` organizes local development around tasks instead of clones. A feature, a PR review and an incident can be open at the same time, each in its own workspace, and none of them touches the others. It also puts your pull requests and work items in the terminal, searches documentation across every repository you keep, and gives a coding agent a folder that already knows what the task is. Works with GitHub and Azure DevOps.
+<p align="center">
+  <a href="https://github.com/gabrielmoreira/dev-cli/releases"><img src="https://img.shields.io/github/v/release/gabrielmoreira/dev-cli" alt="Latest release"></a>
+</p>
 
-## See it in action
+<p align="center">
+  <img src="docs/assets/interrupted.gif" width="1000" alt="A terminal in the coupons workspace, with an edited file. One command turns a pull request into a second folder, review-214. After a visit there and back, the edited file is still in coupons.">
+</p>
 
-![dev CLI terminal demo](docs/assets/dev-cli-demo.gif?v=v5.4.1)
+You are halfway through a feature that touches the app and its API. Someone needs a review on that same API.
+Then checkout breaks, and you need the exact version production runs.
 
-Under three minutes from `dev init`: a workspace from one URL and a jump into it with `dev go`, an incident workspace built from a workset, and a coding agent answering from the indexed docs. Each workflow's `Demo` run keeps the full-quality MP4 as a workflow artifact.
-
-## Why
-
-Most days touch more than one repository and more than one task. The feature you are building spans an app and its API. Someone asks for a review on that same API. Then the checkout service pages you, and you need it next to the infrastructure repo and the runbooks.
-
-Each of those wants the same repositories on different branches. One clone per repository means stash, switch, and lose your place. One clone per task means a disk full of folders whose purpose you forget by Thursday.
-
-`dev` gives each task a workspace: a folder with a Git worktree for every repository the task needs and a `ws.md` that records what the task is, what is mounted, and where you stopped. Repositories are cloned once and shared, so a fifth workspace of the same repository costs a worktree, not a download.
-
-## Install
-
-`dev` is a single binary for macOS, Linux and Windows. Install it with [Mise](https://mise.jdx.dev/):
-
-```bash
-mise use -g github:gabrielmoreira/dev-cli
-```
-
-Direct installers are also available.
-
-macOS and Linux:
-
-```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/gabrielmoreira/dev-cli/releases/latest/download/dev-installer.sh | sh
-```
-
-Windows PowerShell:
-
-```powershell
-irm https://github.com/gabrielmoreira/dev-cli/releases/latest/download/dev-installer.ps1 | iex
-```
-
-The installers verify the downloaded binary against the published SHA-256 checksums. See the [setup guide](docs/setup.md#install) for custom and manual installation.
+That is three versions of one repository at once. With `dev`, each task has its own folder, so you leave one open and walk into the next.
 
 ## Quick start
 
-After installing `dev` with any method, run the interactive setup:
+Install with [mise](https://mise.jdx.dev/) on macOS, Linux or Windows ([other ways](docs/setup.md#install)):
 
-```bash
+```sh
+mise use -g github:gabrielmoreira/dev-cli
+```
+
+Choose where your work lives, and let `dev go` change folders:
+
+```sh
 dev init
+eval "$(dev shell-init zsh)"     # also bash, fish and PowerShell
 ```
 
-`dev init` asks where to keep your work (`~/dev` by default) and whether to connect a GitHub owner or an Azure DevOps organization. A provider is optional. With one, `dev` knows your repositories, so the pickers, `dev pr` and `dev wi` have something to show. Without one, you give it URLs. It reuses your `gh` and `az` sessions when you have them ([details](docs/setup.md#access-and-credentials)).
+Then paste the URL of a repository or a pull request:
 
-Let `dev go` change your shell's directory:
-
-```bash
-eval "$(dev shell-init zsh)"     # bash, zsh, fish and PowerShell
-```
-
-Interactive pickers use fuzzy search. Without the integration, `dev go` prints the path instead of jumping to it.
-Each prompt explains what your answer changes. Enter keeps a shown proposal; confirmations say what Yes and No do.
-Results name what changed and the command you can run next. An empty list still succeeds and explains whether you need setup, a first task, or a different filter.
-If a name is wrong, you see a close match or known names and a command you can use there. Missing setup points to creation, not to a sync that needs a connection.
-
-## Your first workspace
-
-Paste a repository URL. `dev` asks for a name and a one-line objective; accept the defaults or type your own:
-
-```bash
-dev ws init https://github.com/can1357/oh-my-pi
+```sh
+dev ws init https://github.com/cli/cli
 dev go
 ```
 
-```text
-gh-can1357-oh-my-pi/
-├── oh-my-pi/    # Git worktree on the default branch
-├── ws.md        # what this is, what it holds, where you stopped
-└── .local/      # scratch that never gets committed
+You are in a folder with the code, ready to work. `dev` uses the `gh` or `az` login you already have.
+
+## Why it is quicker
+
+A review in the middle of your own work, with Git alone:
+
+```sh
+git stash
+git fetch origin retry-payout
+git switch retry-payout
+# review it, then find your way back
+git switch coupons
+git stash pop
 ```
 
-`ws.md` is what makes a workspace resumable. `dev` owns the frontmatter and reads it to know what to mount and update. The body is for you, and for any coding agent that opens the folder (abridged):
+With `dev`:
 
-```markdown
----
-name: gh-can1357-oh-my-pi
-description: Contribute to Oh My Pi
-mounts:
-  - path: oh-my-pi
-    source: https://github.com/can1357/oh-my-pi
-    revision:
-      mode: track
-      branch: main
----
-
-# Workspace: gh-can1357-oh-my-pi
-
-## Objective
-
-Contribute to Oh My Pi
-
-## Current Progress
-
-## Decisions
-
-## Next Steps
+```sh
+dev ws init https://github.com/acme/payments-api/pull/214
 ```
 
-Come back in a week, or hand the folder to an agent, and the brief is already there.
+Your feature stays open in the other folder, uncommitted files included.
 
-## Pull requests and work items, without leaving the terminal
+`dev` downloads each repository once and shares it between tasks. Measured with [`cli/cli`](https://github.com/cli/cli):
 
-`dev pr` lists the open pull requests you wrote or are asked to review, live, across your connected providers. In a terminal, type to find one and choose what to do with it: check it out, open it in the browser, or read its details. Pick one repository with `-i`, or narrow to a group of repositories with a label. Azure DevOps work items come along with `dev wi`, which reads a local cache until `--refresh` pulls the latest.
+|                             | Time  | Checkout |
+| --------------------------- | ----- | -------- |
+| `git clone`, every time     | 5.4 s | 114 MB   |
+| `dev ws init`, first time   | 9.1 s | 27 MB    |
+| `dev ws init`, after that   | 1.6 s | 27 MB    |
+| `dev ws init` from a PR URL | 2.2 s | 27 MB    |
 
-```bash
-dev pr
-dev pr -i
-dev pr --label team:checkout
-dev wi
-```
+The first one is slower because `dev` also stores the shared copy, 173 MB here. It pays off from the second task. A pull request from a fork took 5 s.
+One Windows machine, `dev` 6.4.0, one to three runs each.
 
-Most reviews end there. When you do need the code, the PR URL becomes a workspace on the PR's source branch, forks included, while your own work on that repository stays where it is. The source branch must still exist, even for a merged PR. If the example's branch has been deleted, choose a current PR with `dev pr -i` above instead:
+## What you get
 
-```bash
-dev ws init https://github.com/cli/go-gh/pull/309
-```
+### Pick it up tomorrow
 
-## One task, four repositories
+`dev sync` catches up with the remotes. It skips any repository where you have uncommitted changes or local commits, and tells you which.
+Each folder also has a `ws.md`: the goal, the decisions and what comes next.
 
-Start empty and add what the task needs. With a provider connected, `dev ws add` opens a picker over your repositories. Each mount tracks a branch, or is pinned to a tag or a commit:
+<p align="center">
+  <img src="docs/assets/next-morning.png" width="900" alt="Left: dev sync skips web-app because it has uncommitted changes and finds payments-api up to date. Right: the ws.md note with objective, progress, decisions and next steps.">
+</p>
 
-```bash
-dev ws init checkout-incident --desc "Checkout times out two or three times a day"
+### All the repositories of a task, together
+
+Mix branches, tags and commits. Each task keeps its own versions. Names work once GitHub or Azure DevOps is connected; URLs always do:
+
+```sh
+dev ws init checkout-incident
 dev go checkout-incident
-
-dev ws add                                   # pick from your repositories
-dev ws add checkout-api --tag v2026.09.1     # by name or URL; pin exactly what production runs
-dev ws add infra --commit 3f9c2ab
-dev ws add runbooks --readonly               # reference only, skipped by sync
+dev ws add payments-api --tag v2026.12.1    # what production runs
+dev ws add infra
+dev ws add runbooks --readonly
 ```
 
-Running the same workspace initialization again succeeds without changing its manifest. An explicit `--desc` must match the existing objective; a different objective is a conflict, not permission to overwrite it.
+If you start this way every time, save it once as a workset. The next incident is one command:
 
-```text
-checkout-incident/
-├── checkout-api/       tag v2026.09.1
-├── payments-gateway/   branch main
-├── infra/              commit 3f9c2ab
-├── runbooks/           branch main, read-only
-└── ws.md
-```
-
-Tomorrow, `dev status` compares what `ws.md` declares with what is on disk and reports each mount as clean, dirty, ahead, behind, diverged or missing. `dev sync` fetches the remotes and brings the workspace back in line: it checks out a mount that is missing, puts a clean mount that drifted to another branch back on the declared one, and fast-forwards the clean ones. A mount with uncommitted changes, local commits or a diverged history is skipped and named, not touched. Add `--offline` to compare with the last fetch instead.
-
-```bash
-dev status
-dev sync
-```
-
-To catch up on everything at once, `dev sync --all` refreshes the provider caches, the mirrors, and every workspace. It only reads from remotes: it pushes nothing and runs no hook.
-
-Switch between tasks with `dev ls` and `dev go`, or `dev go checkout` when you know part of the name.
-
-If a workspace's `ws.md` is invalid, `dev ls` marks only that workspace as invalid. With `--json`, its entry includes `error.code` and `error.message` instead of a mount count.
-
-## The same setup, every time
-
-If every checkout incident starts with the same four repositories, save the setup as a workset and create a fresh workspace from it each time:
-
-```bash
-dev workset manage                                     # name, repositories, refs, paths, why, and a setup command
+```sh
 dev ws init incident-0919 --workset checkout-incident
 ```
 
-A workset is a template. A workspace is an instance of one, with its own worktrees.
+### Your pull requests in the terminal
 
-A workset can carry a setup command, such as `mise install`, and each repository can override it or opt out. `dev ws init` runs it in each new checkout once every repository is in place, never when you open the workspace later. A repository outside your trusted scopes runs it only with `--consent`. A failed or skipped command does not stop the others or undo the workspace; `dev ws setup` runs them again.
+`dev pr` lists the ones you wrote and the ones waiting for your review, across GitHub and Azure DevOps.
+Pick one to read it, open it or check it out. `dev wi` does the same for Azure DevOps work items.
 
-## Search documentation across every repository
+### An agent that starts with the context
 
-Architecture in one repository, runbooks in another, the handbook in a Git-backed wiki. Keep each one as a reference checkout, label the ones that belong to the same knowledge base, and let [QMD](https://github.com/tobi/qmd) index them:
+The goal is in `ws.md` and the code is one folder down, so a coding agent does not start from zero.
+`dev start` opens [OMP](https://omp.sh) there, and any other agent can work in the same folder.
 
-```bash
-dev label add index:platform-docs          # pick the repositories; an index:* label keeps them mirrored
-dev qmd sync                               # every index:* label, one collection per repository
-dev qmd x query "how does production authentication work?"
+It can also ask across repositories:
+
+```sh
+dev graph query "who calls chargeCard"                          # the code of this task
+dev qmd x query "how does production authentication work?"      # the docs you indexed
 ```
 
-The answer can live in any of them; you search the set. Your coding agent can search the same index, through `dev qmd x` or through QMD's own CLI and MCP server after one setting ([how](docs/integrations.md#search-labeled-repositories-with-qmd)).
+These use [Graphify and QMD](docs/integrations.md), both optional.
 
-A label names a set of repositories, each on its default branch or one you choose, and one label serves more than one command:
+## Better with Tern
 
-```bash
-dev label                                  # see every label, then add, edit, rename, or remove one
-dev pr --label team:checkout               # pull requests from the checkout repositories
-dev ws init --label team:checkout          # a workspace with every checkout repository
-dev qmd sync index:platform-docs
+One agent per task is easy to start and hard to follow. [Tern](https://stencil.so/tern) with the
+[dev plugin](https://github.com/gabrielmoreira/dev-tern-plugin) puts your workspaces beside the terminal, with the ones that need you on top.
+
+<p align="center">
+  <a href="https://github.com/gabrielmoreira/dev-tern-plugin"><img src="https://raw.githubusercontent.com/gabrielmoreira/dev-tern-plugin/main/docs/hero.png" width="1000" alt="Tern with a code diff in the terminal and the dev sidebar beside it. One agent is waiting for input, one has finished, two are working and one is idle."></a>
+</p>
+
+- **See who is waiting.** The status bar counts the agents that need you, finished or failed.
+- **Go straight there.** Click one and you land in its tab.
+- **Review from the sidebar.** Pull requests waiting for you come first, and **Check out** turns one into a workspace.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/gabrielmoreira/dev-tern-plugin/main/docs/jump.gif" width="800" alt="Clicking dev in the status bar opens a list of workspaces. Clicking the one whose agent has finished goes to its tab.">
+</p>
+
+```sh
+tern plugin install github.com/gabrielmoreira/dev-tern-plugin
 ```
 
-## Bring your coding agent
+The plugin uses the same folders as the command line, so you can move between the two.
 
-A workspace is already a brief: `ws.md` holds the objective, the decisions so far and the next steps, and the repositories the task needs are one folder down. Point an agent at the folder, or let `dev` start one there:
+## Everyday commands
 
-```bash
-dev start           # dev ws start: opens OMP for this workspace: here, in a Tern tab or in HerdR
-```
+| Command             | What it does                                         |
+| ------------------- | ---------------------------------------------------- |
+| `dev ws init <url>` | Start a task from a repository or a pull request     |
+| `dev ws add`        | Add a repository to the task, from a list or by name |
+| `dev go`            | Pick a task and go to its folder                     |
+| `dev ls`            | List your tasks                                      |
+| `dev status`        | Compare the folder with what the task declares       |
+| `dev sync`          | Catch up with the remotes, leaving your edits alone  |
+| `dev pr`            | See your pull requests and reviews                   |
+| `dev start`         | Open a coding agent in the task                      |
 
-The workspace, pull request and work item commands take `--json`, and `dev --help --llms` prints the command contract in a form written for models, so an agent can drive `dev` itself. [OMP](https://omp.sh), [Tern](https://tern.sh) and [HerdR](https://herdr.dev) are optional; see [Integrations](docs/integrations.md).
+Run `dev <command> --help` for the rest, or read the [command reference](docs/commands.md).
 
-## How it fits together
+## Good to know
+
+<details>
+<summary><b>Is this <code>git worktree</code>?</b></summary>
+
+Yes, underneath. Each repository is cloned once, and every folder is a worktree of it. `dev` adds one folder per task with several repositories in it,
+the note, the pinned versions, the sync that skips your edits and the pickers.
+
+</details>
+
+<details>
+<summary><b>What the words mean</b></summary>
 
 <!-- concepts:start -->
 
@@ -227,19 +197,20 @@ The workspace, pull request and work item commands take `--json`, and `dev --hel
 
 <!-- concepts:end -->
 
-```text
-~/dev/
-├── dev.yaml     # providers, sources, labels, worksets, plugins
-├── AGENTS.md    # instructions for agents working inside this root
-├── ws/          # one folder per task
-└── mirrors/     # reference checkouts
-```
+</details>
 
-Under the hood every repository is cloned once, as a bare mirror in `.dev/`, and every mount and reference checkout is a worktree on it. If you already use `git worktree`, that is the mechanism. `dev` adds the folder per task, the manifest, the pinning, the update that skips your dirty work, and the pickers.
+<details>
+<summary><b>Watch the full terminal demo</b> (under three minutes)</summary>
 
-## More
+![dev CLI terminal demo](docs/assets/dev-cli-demo.gif?v=v5.4.1)
 
-- [Setup](docs/setup.md): what `dev init` creates, credentials, several roots, shell integration for each shell.
-- [Integrations](docs/integrations.md): OMP, Tern, HerdR, QMD and Graphify in detail.
-- [Command reference](docs/commands.md), generated from the CLI. `dev <command> --help` works everywhere.
-- [Contributing](CONTRIBUTING.md): building, testing, and regenerating the demo.
+</details>
+
+## Read more
+
+- [Guide](docs/guide.md): the full walkthrough, with several repositories, worksets, labels and search.
+- [Setup](docs/setup.md): other installers, credentials, several roots, each shell.
+- [Integrations](docs/integrations.md): OMP, Tern, HerdR, QMD and Graphify.
+- [Contributing](CONTRIBUTING.md): building, testing and the demo.
+
+The pictures show made-up projects and names.
